@@ -1,0 +1,6 @@
+{
+  "name": "Pimps & Hoes — Custom Board Edition",
+  "description": "Four-quadrant tactical board game with card-driven movement, crew management, upgrades, paydays, periodic jobs, and AI opponents.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

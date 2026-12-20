@@ -1,0 +1,3657 @@
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Volume2, VolumeX } from 'lucide-react';
+import { BloodSplatOverlay } from './components/BloodSplatOverlay';
+import { BoardQuadrants } from './components/BoardQuadrants';
+import { BOSS_CONFRONTATION_TIMINGS, BossConfrontation } from './components/BossConfrontation';
+import type { BossConfrontationData } from './components/BossConfrontation';
+import { BuyShopModal } from './components/BuyShopModal';
+import { CarBoardingOverlay } from './components/CarBoardingOverlay';
+import type { CarBoardingData } from './components/CarBoardingOverlay';
+import { CarCustomizerModal } from './components/CarCustomizerModal';
+import { CarRideCharacterModal, CarRideSideModal } from './components/CarRideModals';
+import { CardDeckStage } from './components/CardDeckStage';
+import { CelebrationModal } from './components/CelebrationModal';
+import { CharacterCustomizerModal } from './components/CharacterCustomizerModal';
+import { FlyingPiece } from './components/FlyingPiece';
+import { GameOverModal } from './components/GameOverModal';
+import { IntroSplashScreen } from './components/IntroSplashScreen';
+import { ModalDialog } from './components/ModalDialog';
+import { MysteryCardsModal } from './components/MysteryCardsModal';
+import { NewGameDraftModal } from './components/NewGameDraftModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PiecePickerModal } from './components/PiecePickerModal';
+import { PIMP_MOBILE_STYLES, PimpMobileCar } from './components/PimpMobileCar';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { ShootOutsiderModal } from './components/ShootOutsiderModal';
+import { ShootoutOverlay } from './components/ShootoutOverlay';
+import type { ShootoutData } from './components/ShootoutOverlay';
+import { StreetShowdownOverlay } from './components/StreetShowdownOverlay';
+import type { StreetShowdownData } from './components/StreetShowdownOverlay';
+import { SaveSlotsModal } from './components/SaveSlotsModal';
+import { TurfRadarModal } from './components/TurfRadarModal';
+import { UpgradePieceModal } from './components/UpgradePieceModal';
+import {
+  countSavedSlots,
+  deleteSaveSlot,
+  getAllSavedSlotMetas,
+  getLatestSavedSlotMeta,
+  loadGameFromSlot,
+  saveGameToSlot,
+} from './game/saveGame';
+import type { SaveSlotNumber, SaveSlotsMetaMap } from './game/saveGame';
+
+const PieceArtPreviewModal = lazy(() =>
+  import('./components/PieceArtPreviewModal').then((m) => ({ default: m.PieceArtPreviewModal })),
+);
+import {
+  GAME_CONFIG,
+  GUN_COST,
+  ROLE_META,
+  getBuyCost,
+  getUpgradeCost,
+} from './game/config';
+import { getPieceDisplayName } from './game/customization';
+import type { CarCustomization, PieceCustomization } from './game/customization';
+import {
+  advanceToNextTurn,
+  applyCashDelta,
+  buyBulletAndShootTarget,
+  buyBulletForPiece,
+  buyCarForPlayer,
+  buyGunForPiece,
+  buyPieceForPlayer,
+  checkWinner,
+  chooseBestCpuMove,
+  cloneState,
+  createInitialGame,
+  createInitialGameFromDraft,
+  currentPlayer,
+  drawCardIntoState,
+  enterPostMoveOrAdvance,
+  findAdjacentEvictionCoord,
+  getAllActiveJobsForPlayer,
+  getCarDestinations,
+  getLegalDestinations,
+  getShootableTargetsForPiece,
+  hasAnyCarMoveForPlayer,
+  hasAnyLegalMoveForPlayer,
+  playerPieces,
+  resolveOutcomeOnSquare,
+  runCpuPreDraw,
+  shortPlayerName,
+  updateCarCustomForPlayer,
+  updatePieceLookForPlayer,
+  upgradePieceForPlayer,
+} from './game/engine';
+import type { OutcomeFollowup } from './game/engine';
+import { getNextBossLine, isCrewLossRole } from './game/bossLines';
+import { getNextDeathLine, getNextSurviveHitLine } from './game/deathLines';
+import { getMysteryDeckEdition, shuffleMysteryCardsForVisit } from './game/mysteryOutcomes';
+import { CREW_THEME_META, getPieceArtMeta, getPieceArtwork } from './game/pieceArt';
+import { checkTurfTollEvent } from './game/turf';
+import { setMuted, sfx, subscribeShotEffect } from './game/sound';
+import type {
+  Coord,
+  DraftSlot,
+  FlyingPieceAnim,
+  GameState,
+  ModalAction,
+  MoveDest,
+  Outcome,
+  Piece,
+  Role,
+  Side,
+} from './game/types';
+
+function formatMoney(n: number): string {
+  return n < 0 ? `-$${Math.abs(n).toLocaleString()}` : `$${n.toLocaleString()}`;
+}
+
+const AI_SCROLL_MS = 1450;
+const AI_PAUSE_BEFORE_DRAW_MS = 1400;
+const AI_MOVE_ANIM_MS = 2850;
+
+interface CelebrationState {
+  title: string;
+  items: string[];
+  accentColor: string;
+  subtitle?: string;
+  buttonLabel?: string;
+  variant?: 'crew' | 'job';
+  autoCloseMs?: number;
+  onDone: () => void;
+}
+
+interface AiDrawPrompt {
+  playerId: number;
+  name: string;
+  color: string;
+  card: Coord;
+  pieceId: number | null;
+  dest: MoveDest | null;
+  side: Side;
+}
+
+interface TileResultPopup {
+  headline: string;
+  subtext?: string;
+  tone: 'gain' | 'loss' | 'alert' | 'neutral';
+  buttonLabel?: string;
+  autoFlash?: boolean;
+  onDone: () => void;
+}
+
+export default function App() {
+  const [aiCount, setAiCount] = useState<number>(3);
+  const [game, setGame] = useState<GameState>(() => createInitialGame('East', 3));
+  const [muted, setMutedState] = useState(false);
+  const [showRulesModal, setShowRulesModal] = useState(false);
+  const [showArtPreview, setShowArtPreview] = useState(false);
+  const [showIntro, setShowIntro] = useState(true);
+  const [showNewGameDraft, setShowNewGameDraft] = useState(true);
+  const [showBuyModal, setShowBuyModal] = useState(false);
+  const [showShootModal, setShowShootModal] = useState(false);
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const [showPiecePicker, setShowPiecePicker] = useState(false);
+  const [usingCar, setUsingCar] = useState(false);
+  const [ridingCarPieceId, setRidingCarPieceId] = useState<number | null>(null);
+  const [showCarRideCharModal, setShowCarRideCharModal] = useState(false);
+  const [showCarRideSideModal, setShowCarRideSideModal] = useState(false);
+  const [carBoarding, setCarBoarding] = useState<CarBoardingData | null>(null);
+  const [slotMetas, setSlotMetas] = useState<SaveSlotsMetaMap>(() => getAllSavedSlotMetas());
+  const [saveFeedback, setSaveFeedback] = useState<boolean>(false);
+  const [saveToast, setSaveToast] = useState<{ message: string; tone: 'success' | 'info' } | null>(null);
+  const [saveSlotsModalTab, setSaveSlotsModalTab] = useState<'save' | 'load' | null>(null);
+  const [showCheckMoneyModal, setShowCheckMoneyModal] = useState<boolean>(false);
+  const [showTurfRadar, setShowTurfRadar] = useState<boolean>(false);
+  const [streetShowdown, setStreetShowdown] = useState<StreetShowdownData | null>(null);
+  const [charCustomizer, setCharCustomizer] = useState<
+    | { mode: 'buy'; role: 'HIT' | 'BG' | 'Pimp'; side: Side; cost: number }
+    | { mode: 'edit'; piece: Piece }
+    | null
+  >(null);
+  const [carCustomizerMode, setCarCustomizerMode] = useState<'buy' | 'edit' | null>(null);
+  const [celebration, setCelebration] = useState<CelebrationState | null>(null);
+  const [aiDrawPrompt, setAiDrawPrompt] = useState<AiDrawPrompt | null>(null);
+  const [resultPopup, setResultPopup] = useState<TileResultPopup | null>(null);
+  const [flyingAnim, setFlyingAnim] = useState<
+    (FlyingPieceAnim & { durationMs?: number; role?: Role }) | null
+  >(null);
+  const [bossConfrontation, setBossConfrontation] = useState<{
+    data: BossConfrontationData;
+    camFollow: { tx: number; ty: number; scale: number; transitionMs: number } | null;
+    after: () => void;
+  } | null>(null);
+  const [cryingPieceId, setCryingPieceId] = useState<number | null>(null);
+  const [punchedPieceId, setPunchedPieceId] = useState<number | null>(null);
+  const [shootout, setShootout] = useState<{
+    data: ShootoutData;
+    onFinish: () => void;
+  } | null>(null);
+  const [boardShakeKey, setBoardShakeKey] = useState<number | null>(null);
+  const [bloodSplatKey, setBloodSplatKey] = useState<number | null>(null);
+  const [boardCamera, setBoardCamera] = useState<{
+    tx: number;
+    ty: number;
+    scale: number;
+    transitionMs: number;
+  }>({ tx: 0, ty: 0, scale: 1, transitionMs: 560 });
+
+  const cellRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+  const boardViewportRef = useRef<HTMLDivElement | null>(null);
+  const boardStageRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const cardDeckWrapRef = useRef<HTMLDivElement | null>(null);
+  const timersRef = useRef<number[]>([]);
+  const bloodTimerRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const scrollDoneCallbackRef = useRef<(() => void) | null>(null);
+  const userScrolledDuringAiTurnRef = useRef<boolean>(false);
+  const gameRef = useRef<GameState>(game);
+  const aiTurnStartedKeyRef = useRef<string | null>(null);
+  const humanTurnScrollKeyRef = useRef<string | null>(null);
+  gameRef.current = game;
+
+  const triggerToast = useCallback((message: string, tone: 'success' | 'info' = 'success') => {
+    setSaveToast({ message, tone });
+    window.setTimeout(() => {
+      setSaveToast((current) => (current?.message === message ? null : current));
+    }, 3200);
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = subscribeShotEffect(() => {
+      if (bloodTimerRef.current !== null) {
+        window.clearTimeout(bloodTimerRef.current);
+      }
+      setBloodSplatKey((prev) => (prev ?? 0) + 1);
+      bloodTimerRef.current = window.setTimeout(() => {
+        setBloodSplatKey(null);
+        bloodTimerRef.current = null;
+      }, 1900);
+    });
+    return () => {
+      unsubscribe();
+      if (bloodTimerRef.current !== null) {
+        window.clearTimeout(bloodTimerRef.current);
+      }
+    };
+  }, []);
+
+  const cancelScroll = useCallback((invokeDone = false) => {
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+    const pendingDone = scrollDoneCallbackRef.current;
+    scrollDoneCallbackRef.current = null;
+    if (invokeDone && pendingDone) {
+      pendingDone();
+    }
+  }, []);
+
+  // Yield auto-scroll immediately if the user starts scrolling during a CPU turn
+  useEffect(() => {
+    const handleUserScrollGesture = () => {
+      const g = gameRef.current;
+      const active = g ? g.players[g.turnIndex] : null;
+      if (active?.isCpu) {
+        userScrolledDuringAiTurnRef.current = true;
+        cancelScroll(true);
+      }
+    };
+    window.addEventListener('wheel', handleUserScrollGesture, { passive: true });
+    window.addEventListener('touchmove', handleUserScrollGesture, { passive: true });
+    return () => {
+      window.removeEventListener('wheel', handleUserScrollGesture);
+      window.removeEventListener('touchmove', handleUserScrollGesture);
+    };
+  }, [cancelScroll]);
+
+  const clearTimers = useCallback(() => {
+    timersRef.current.forEach((t) => window.clearTimeout(t));
+    timersRef.current = [];
+    cancelScroll(false);
+  }, [cancelScroll]);
+
+  useEffect(() => {
+    return () => clearTimers();
+  }, [clearTimers]);
+
+  const schedule = useCallback((fn: () => void, ms: number) => {
+    const id = window.setTimeout(() => {
+      timersRef.current = timersRef.current.filter((t) => t !== id);
+      fn();
+    }, ms);
+    timersRef.current.push(id);
+  }, []);
+
+  const smoothScrollToY = useCallback(
+    (rawTargetY: number, durationMs: number, onDone?: () => void, opts?: { aiAuto?: boolean }) => {
+      if (opts?.aiAuto && userScrolledDuringAiTurnRef.current) {
+        if (onDone) onDone();
+        return;
+      }
+      cancelScroll(false);
+      const startY = window.scrollY;
+      const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      const targetY = Math.max(0, Math.min(rawTargetY, maxScroll));
+      const distance = targetY - startY;
+
+      if (Math.abs(distance) < 6 || durationMs <= 0) {
+        if (onDone) onDone();
+        return;
+      }
+
+      scrollDoneCallbackRef.current = onDone ?? null;
+      const startTime = performance.now();
+      const easeInOutCubic = (t: number) =>
+        t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+
+      const step = (now: number) => {
+        if (opts?.aiAuto && userScrolledDuringAiTurnRef.current) {
+          cancelScroll(true);
+          return;
+        }
+        const elapsed = now - startTime;
+        const progress = Math.min(1, elapsed / durationMs);
+        window.scrollTo(0, startY + distance * easeInOutCubic(progress));
+        if (progress < 1) {
+          scrollRafRef.current = requestAnimationFrame(step);
+        } else {
+          scrollRafRef.current = null;
+          const cb = scrollDoneCallbackRef.current;
+          scrollDoneCallbackRef.current = null;
+          if (cb) cb();
+        }
+      };
+
+      scrollRafRef.current = requestAnimationFrame(step);
+    },
+    [cancelScroll],
+  );
+
+  const smoothScrollToEl = useCallback(
+    (el: HTMLElement | null, durationMs: number, offsetPx = 110, onDone?: () => void) => {
+      if (!el) {
+        cancelScroll();
+        if (onDone) onDone();
+        return;
+      }
+      const targetRect = el.getBoundingClientRect();
+      smoothScrollToY(window.scrollY + targetRect.top - offsetPx, durationMs, onDone);
+    },
+    [cancelScroll, smoothScrollToY],
+  );
+
+  const registerCellRef = useCallback((key: string, el: HTMLButtonElement | null) => {
+    if (el) cellRefs.current.set(key, el);
+    else cellRefs.current.delete(key);
+  }, []);
+
+  const toggleMute = () => {
+    const next = !muted;
+    setMutedState(next);
+    setMuted(next);
+  };
+
+  const scrollToTop = useCallback(
+    (durationMs = 800, opts?: { aiAuto?: boolean }) => {
+      smoothScrollToY(0, durationMs, undefined, opts);
+    },
+    [smoothScrollToY],
+  );
+
+  const scrollToDrawCard = useCallback(
+    (durationMs = 850) => {
+      const panelEl = document.getElementById('draw-card-panel');
+      const deckEl = cardDeckWrapRef.current;
+      const focusEl = deckEl ?? panelEl;
+      if (!focusEl || !panelEl) {
+        smoothScrollToY(0, durationMs);
+        return;
+      }
+      const headerHeight = headerRef.current?.getBoundingClientRect().height ?? 78;
+      const topRect = deckEl ? deckEl.getBoundingClientRect() : panelEl.getBoundingClientRect();
+      const bottomRect = panelEl.getBoundingClientRect();
+
+      const topAbs = window.scrollY + topRect.top;
+      const bottomAbs = window.scrollY + bottomRect.bottom;
+      const comboCenterAbs = (topAbs + bottomAbs) / 2;
+
+      // Center BOTH the Pimps & Hoes card deck and enlarged Buy/Upgrade buttons in the safe
+      // viewport area between the sticky header and floating bottom bar.
+      const bottomReserve = 68;
+      const safeCenterY =
+        headerHeight + Math.max(120, (window.innerHeight - headerHeight - bottomReserve) / 2);
+      const desiredY = comboCenterAbs - safeCenterY;
+      const maxScrollKeepingDeckVisible = topAbs - (headerHeight + 12);
+
+      smoothScrollToY(Math.min(desiredY, maxScrollKeepingDeckVisible), durationMs);
+    },
+    [smoothScrollToY],
+  );
+
+  const scrollToPlayersAndDraw = useCallback(() => {
+    userScrolledDuringAiTurnRef.current = false;
+    scrollToDrawCard(550);
+  }, [scrollToDrawCard]);
+
+  const scrollToYourPieces = useCallback(() => {
+    userScrolledDuringAiTurnRef.current = false;
+    const el = document.getElementById('your-pieces');
+    smoothScrollToEl(el, 550, 112);
+  }, [smoothScrollToEl]);
+
+  const scrollToQuadrant = useCallback(
+    (side: Side, durationMs = 550, onDone?: () => void, opts?: { aiAuto?: boolean }) => {
+      if (opts?.aiAuto && userScrolledDuringAiTurnRef.current) {
+        if (onDone) onDone();
+        return;
+      }
+      const el = document.getElementById(`quad-${side}`);
+      if (!el) {
+        cancelScroll(false);
+        if (onDone) onDone();
+        return;
+      }
+      const headerHeight = headerRef.current?.getBoundingClientRect().height ?? 92;
+      const elRect = el.getBoundingClientRect();
+      const elTopAbs = window.scrollY + elRect.top;
+      const elCenterAbs = elTopAbs + elRect.height / 2;
+
+      const bottomReserve = 58;
+      const safeHeight = Math.max(200, window.innerHeight - headerHeight - bottomReserve);
+      const safeCenterY = headerHeight + safeHeight / 2;
+      const desiredY = elCenterAbs - safeCenterY;
+      const maxScrollKeepingTopVisible = elTopAbs - (headerHeight + 6);
+
+      smoothScrollToY(Math.min(desiredY, maxScrollKeepingTopVisible), durationMs, onDone, opts);
+    },
+    [cancelScroll, smoothScrollToY],
+  );
+
+  const finishCpuTurnAfterResult = useCallback(() => {
+    setGame((prev) => {
+      const d = cloneState(prev);
+      advanceToNextTurn(d);
+      return d;
+    });
+  }, []);
+
+  const computeBoardCamera = useCallback(
+    (focusLocalX: number, focusLocalY: number, scale: number, transitionMs: number) => {
+      const stageEl = boardStageRef.current;
+      const viewportEl = boardViewportRef.current;
+      if (!stageEl || !viewportEl) return null;
+      const stageRect = stageEl.getBoundingClientRect();
+      const cssScale = stageEl.offsetWidth > 0 ? stageRect.width / stageEl.offsetWidth : 1;
+      const stageW = stageEl.offsetWidth || stageRect.width / cssScale;
+      const stageH = stageEl.offsetHeight || stageRect.height / cssScale;
+      const viewportRect = viewportEl.getBoundingClientRect();
+
+      const headerHeight = headerRef.current?.getBoundingClientRect().height ?? 84;
+      const safeCenterY =
+        headerHeight + Math.max(120, (window.innerHeight - headerHeight - 58) / 2);
+      const anchorX = viewportRect.width / 2;
+      const anchorY = Math.max(
+        70,
+        Math.min(stageH - 70, safeCenterY - viewportRect.top),
+      );
+
+      const minTx = Math.min(0, stageW * (1 - scale));
+      const minTy = Math.min(0, stageH * (1 - scale));
+      return {
+        tx: Math.max(minTx, Math.min(0, anchorX - scale * focusLocalX)),
+        ty: Math.max(minTy, Math.min(0, anchorY - scale * focusLocalY)),
+        scale,
+        transitionMs,
+      };
+    },
+    [],
+  );
+
+  const launchShootout = useCallback(
+    (
+      snapshot: GameState,
+      shooter: Piece,
+      target: Piece,
+      onFinish: () => void,
+    ) => {
+      const shooterOwner = snapshot.players[shooter.ownerId];
+      const targetOwner = snapshot.players[target.ownerId];
+      const shooterEl = cellRefs.current.get(`${shooter.side}:${shooter.coord}`);
+      const targetEl = cellRefs.current.get(`${target.side}:${target.coord}`);
+      const stageEl = boardStageRef.current;
+
+      if (!shooterOwner || !targetOwner || !shooterEl || !targetEl || !stageEl) {
+        onFinish();
+        return;
+      }
+
+      const stageRect = stageEl.getBoundingClientRect();
+      const cssScale = stageEl.offsetWidth > 0 ? stageRect.width / stageEl.offsetWidth : 1;
+      const sr = shooterEl.getBoundingClientRect();
+      const tr = targetEl.getBoundingClientRect();
+      const fromX = (sr.left + sr.width / 2 - stageRect.left) / cssScale;
+      const fromY = (sr.top + sr.height / 2 - stageRect.top) / cssScale;
+      const toX = (tr.left + tr.width / 2 - stageRect.left) / cssScale;
+      const toY = (tr.top + tr.height / 2 - stageRect.top) / cssScale;
+
+      const shooterArt = getPieceArtMeta(shooterOwner.crewTheme ?? shooter.side, shooter.role);
+      const targetArt = getPieceArtMeta(targetOwner.crewTheme ?? target.side, target.role);
+      const newShots = (target.shots || 0) + 1;
+      const killed = newShots >= GAME_CONFIG.MAX_SHOTS;
+
+      const midX = (fromX + toX) / 2;
+      const midY = (fromY + toY) / 2;
+      const span = Math.hypot(toX - fromX, toY - fromY);
+      const zoomScale = span > 260 ? 1.18 : 1.32;
+      const cam = computeBoardCamera(midX, midY, zoomScale, 520);
+      if (cam) {
+        requestAnimationFrame(() => setBoardCamera(cam));
+      }
+
+      setShootout({
+        data: {
+          shooterPieceId: shooter.id,
+          targetPieceId: target.id,
+          shooterLabel: getPieceDisplayName(shooter, ROLE_META[shooter.role].label),
+          shooterIcon: ROLE_META[shooter.role].icon,
+          shooterColor: shooterOwner.color,
+          shooterArt: shooterArt?.src ?? null,
+          shooterFaces: shooterArt?.faces ?? 'left',
+          targetLabel: getPieceDisplayName(target, ROLE_META[target.role].label),
+          targetIcon: ROLE_META[target.role].icon,
+          targetColor: targetOwner.color,
+          targetArt: targetArt?.src ?? null,
+          targetFaces: targetArt?.faces ?? 'left',
+          fromX,
+          fromY,
+          toX,
+          toY,
+          newShots,
+          killed,
+          line: killed ? getNextDeathLine() : getNextSurviveHitLine(),
+        },
+        onFinish,
+      });
+    },
+    [computeBoardCamera],
+  );
+
+  const applyFollowupToState = useCallback(
+    (
+      draft: GameState,
+      followup: OutcomeFollowup,
+      isCpu: boolean,
+      playerId: number,
+      landedInfo: {
+        pieceId: number;
+        side: Side;
+        coord: Coord;
+        roleLabel: string;
+        role: string;
+        cashBefore: number;
+        outcome: Outcome;
+        fromMysteryReveal?: boolean;
+      },
+    ) => {
+      if (draft.phase === 'GAME_OVER') return;
+      const p = draft.players[playerId];
+      const who = shortPlayerName(p);
+      const outcome = landedInfo.outcome;
+      const cashDelta = p.cash - landedInfo.cashBefore;
+
+      if (followup.kind === 'POSITION_BG' && !isCpu) {
+        draft.phase = 'POSITIONING_BG';
+        draft.positioningBg = {
+          playerId: followup.playerId,
+          side: followup.side,
+          bgIds: followup.bgIds,
+          selectedBgId: followup.bgIds[0],
+        };
+        return;
+      }
+
+      if (followup.kind === 'MODAL' && !isCpu) {
+        draft.phase = 'AWAITING_CHOICE';
+        draft.modal = {
+          title: followup.title,
+          description: followup.description,
+          actions: followup.actions.map(
+            (act): ModalAction => ({
+              label: act.label,
+              variant: act.variant,
+              onClick: () => {
+                setGame((prev) => {
+                  const next = cloneState(prev);
+                  act.apply(next);
+                  return next;
+                });
+              },
+            }),
+          ),
+        };
+        return;
+      }
+
+      const rawLabel = (draft.lastOutcomeBanner?.label ?? outcome?.label ?? 'Resolved').trim();
+      const isAlreadyHeldJob =
+        outcome?.type === 'job' && /already held/i.test(rawLabel);
+      const isNegativeJobTrait =
+        outcome?.type === 'job' &&
+        (outcome.val < 0 || /fall in love|drug habit/i.test(rawLabel));
+      const isGoodJob = outcome?.type === 'job' && !isNegativeJobTrait && !isAlreadyHeldJob;
+
+      // Build bold, punchy headline WITHOUT "Pimp landed on A3" clutter
+      const boldHeadline = (() => {
+        if (outcome?.type === 'nothing') return 'Nothing Happened';
+        if (outcome?.type === 'payday') {
+          return cashDelta > 0
+            ? `PAYDAY! +$${cashDelta.toLocaleString()}`
+            : 'PAYDAY! ($0)';
+        }
+        if (outcome?.type === 'rob_all') {
+          return cashDelta < 0
+            ? `ROBBED ALL! -$${Math.abs(cashDelta).toLocaleString()}`
+            : 'ROBBED! ($0 Cash)';
+        }
+        if (outcome?.type === 'rob_half') {
+          return cashDelta < 0
+            ? `ROBBED HALF! -$${Math.abs(cashDelta).toLocaleString()}`
+            : 'ROBBED! ($0 Cash)';
+        }
+        if (outcome?.type === 'cash' && cashDelta !== 0) {
+          return cashDelta > 0
+            ? `${rawLabel} (+$${cashDelta.toLocaleString()})`
+            : `${rawLabel} (-$${Math.abs(cashDelta).toLocaleString()})`;
+        }
+        if (cashDelta !== 0) {
+          return cashDelta > 0
+            ? `${rawLabel} +$${cashDelta.toLocaleString()}`
+            : `${rawLabel} -$${Math.abs(cashDelta).toLocaleString()}`;
+        }
+        return rawLabel;
+      })();
+
+      const tone: TileResultPopup['tone'] =
+        cashDelta > 0 || isGoodJob || outcome?.type === 'free_hit'
+          ? 'gain'
+          : cashDelta < 0 ||
+              isNegativeJobTrait ||
+              outcome?.type === 'get_shot' ||
+              outcome?.type === 'lose_turn' ||
+              outcome?.type === 'rob_all' ||
+              outcome?.type === 'rob_half' ||
+              outcome?.type === 'tax'
+            ? 'loss'
+            : 'neutral';
+
+      const finishTurn = () => {
+        if (isCpu) {
+          finishCpuTurnAfterResult();
+        } else {
+          setGame((prev) => {
+            const next = cloneState(prev);
+            enterPostMoveOrAdvance(next, next.players[playerId]);
+            return next;
+          });
+        }
+      };
+
+      const showResult = () => {
+        // Huge sparkly balloons + fireworks celebration when landing on a good Job space!
+        if (isGoodJob) {
+          sfx.jobHooray();
+          setCelebration({
+            title: isCpu ? `HOORAY! ${who} Got a Job!` : 'HOORAY! You Got a Job!',
+            subtitle: '✨ Paid Upfront & Every 4 Turns — Pop the Champagne! ✨',
+            items: [
+              rawLabel,
+              ...(cashDelta > 0
+                ? [
+                    `Paid Upfront: +$${cashDelta.toLocaleString()}`,
+                    `Cash: ${formatMoney(landedInfo.cashBefore)} → ${formatMoney(p.cash)}`,
+                  ]
+                : []),
+              `+${outcome?.val ? `$${Math.abs(outcome.val).toLocaleString()}` : '$0'} every ${outcome?.interval ?? GAME_CONFIG.DEFAULT_JOB_INTERVAL} turns!`,
+            ],
+            accentColor: '#4ade80',
+            variant: 'job',
+            buttonLabel: isCpu ? 'Awesome!' : 'Awesome! Keep Playing',
+            autoCloseMs: isCpu ? 3800 : undefined,
+            onDone: () => {
+              setCelebration(null);
+              finishTurn();
+            },
+          });
+          return;
+        }
+
+        if (isCpu) {
+          setResultPopup({
+            headline: boldHeadline,
+            subtext: isAlreadyHeldJob
+              ? `${who}'s ${landedInfo.roleLabel} already holds this job (limit 1 per piece) · Cash: ${formatMoney(p.cash)}`
+              : `${who} · Cash: ${formatMoney(p.cash)}`,
+            tone,
+            autoFlash: true,
+            onDone: () => {
+              setResultPopup(null);
+              finishTurn();
+            },
+          });
+          schedule(() => {
+            setResultPopup(null);
+            finishTurn();
+          }, 2250);
+        } else {
+          setResultPopup({
+            headline: boldHeadline,
+            subtext: isAlreadyHeldJob
+              ? `Your ${landedInfo.roleLabel} already holds this job (limit 1 per piece) · Cash: ${formatMoney(p.cash)}`
+              : `Cash: ${formatMoney(p.cash)}`,
+            tone,
+            buttonLabel: 'Continue',
+            autoFlash: false,
+            onDone: () => {
+              setResultPopup(null);
+              finishTurn();
+            },
+          });
+        }
+      };
+
+      // Trigger boss slow zoom -> walk over -> close bump + SLAP! -> sad crying crew -> walk back
+      const isBadSpot =
+        cashDelta < 0 ||
+        isNegativeJobTrait ||
+        outcome?.type === 'get_shot' ||
+        outcome?.type === 'lose_turn' ||
+        outcome?.type === 'rob_all' ||
+        outcome?.type === 'rob_half' ||
+        outcome?.type === 'tax';
+
+      if (isBadSpot && isCrewLossRole(landedInfo.role)) {
+        const myBosses = draft.pieces.filter(
+          (pc) => pc.ownerId === playerId && (pc.role === 'Pimp' || pc.role === 'Kingpin'),
+        );
+        // Boss only walks over to smack crew on the SAME side; no cross-board smacks!
+        const boss = myBosses.find((pc) => pc.side === landedInfo.side) ?? null;
+        if (boss) {
+          const bossEl = cellRefs.current.get(`${boss.side}:${boss.coord}`);
+          const targetEl = cellRefs.current.get(`${landedInfo.side}:${landedInfo.coord}`);
+          const stageEl = boardStageRef.current;
+          if (bossEl && targetEl && stageEl) {
+            const stageRect = stageEl.getBoundingClientRect();
+            const cssScale = stageEl.offsetWidth > 0 ? stageRect.width / stageEl.offsetWidth : 1;
+            const br = bossEl.getBoundingClientRect();
+            const tr = targetEl.getBoundingClientRect();
+            const bossLocalX = (br.left + br.width / 2 - stageRect.left) / cssScale;
+            const bossLocalY = (br.top + br.height / 2 - stageRect.top) / cssScale;
+            const targetLocalX = (tr.left + tr.width / 2 - stageRect.left) / cssScale;
+            const targetLocalY = (tr.top + tr.height / 2 - stageRect.top) / cssScale;
+
+            const isPunch = landedInfo.role === 'BG';
+            const bossArt = getPieceArtMeta(p.crewTheme ?? boss.side, boss.role);
+            const line = getNextBossLine(landedInfo.role, p.crewTheme ?? boss.side, boss.role);
+            const badgeText =
+              outcome?.type === 'get_shot'
+                ? 'GOT SHOT!'
+                : outcome?.type === 'lose_turn'
+                  ? 'LOST TURN!'
+                  : isNegativeJobTrait
+                    ? 'BAD HABIT!'
+                    : isPunch
+                      ? 'CHEST CHECKED!'
+                      : 'BUSTED!';
+            draft.phase = 'AWAITING_CHOICE';
+            schedule(() => {
+              const zoomScale = 1.38;
+              const startCam = computeBoardCamera(
+                bossLocalX,
+                bossLocalY,
+                zoomScale,
+                BOSS_CONFRONTATION_TIMINGS.ZOOM_IN_MS,
+              );
+              const followCam = computeBoardCamera(
+                targetLocalX,
+                targetLocalY,
+                zoomScale,
+                BOSS_CONFRONTATION_TIMINGS.WALK_TO_MS,
+              );
+              if (startCam) {
+                requestAnimationFrame(() => setBoardCamera(startCam));
+              }
+              setBossConfrontation({
+                data: {
+                  bossPieceId: boss.id,
+                  victimPieceId: landedInfo.pieceId,
+                  bossLabel: getPieceDisplayName(boss, ROLE_META[boss.role].label),
+                  bossIcon: ROLE_META[boss.role].icon,
+                  bossColor: p.color,
+                  bossTheme: p.crewTheme ?? boss.side,
+                  bossRole: boss.role,
+                  bossCustom: boss.customization,
+                  artwork: bossArt?.src ?? null,
+                  artworkFaces: bossArt?.faces ?? 'left',
+                  fromX: bossLocalX,
+                  fromY: bossLocalY,
+                  toX: targetLocalX,
+                  toY: targetLocalY,
+                  line,
+                  lossAmount: Math.abs(cashDelta),
+                  badgeText,
+                  actionType: isPunch ? 'punch' : 'slap',
+                },
+                camFollow: followCam,
+                after: showResult,
+              });
+            }, 260);
+            return;
+          }
+        }
+      }
+
+      const needsDynamicPopup =
+        outcome.type === 'payday' ||
+        outcome.type === 'rob_all' ||
+        outcome.type === 'rob_half' ||
+        outcome.type === 'tax' ||
+        outcome.type === 'get_shot' ||
+        outcome.type === 'free_hit' ||
+        outcome.type === 'buy_car' ||
+        isAlreadyHeldJob;
+
+      if (landedInfo.fromMysteryReveal && !isGoodJob && !needsDynamicPopup) {
+        enterPostMoveOrAdvance(draft, draft.players[playerId]);
+        return;
+      }
+
+      draft.phase = 'AWAITING_CHOICE';
+      schedule(showResult, 120);
+    },
+    [computeBoardCamera, finishCpuTurnAfterResult, schedule],
+  );
+
+  const performMove = useCallback(
+    (pieceId: number, destSide: Side, destCoord: Coord, isCpuMove = false) => {
+      const prev = gameRef.current;
+      const piece = prev.pieces.find((pc) => pc.id === pieceId);
+      if (!piece) return;
+      const owner = prev.players[piece.ownerId];
+      if (!owner || owner.eliminated) return;
+
+      const animDuration = isCpuMove ? AI_MOVE_ANIM_MS : GAME_CONFIG.MOVE_ANIM_MS;
+      const zoomInMs = 860;
+      const zoomScale = 1.34;
+
+      const beginZoomAndWalk = () => {
+        const current = gameRef.current;
+        const currPiece = current.pieces.find((pc) => pc.id === pieceId);
+        if (!currPiece) return;
+        const fromEl = cellRefs.current.get(`${currPiece.side}:${currPiece.coord}`);
+        const toEl = cellRefs.current.get(`${destSide}:${destCoord}`);
+        const stageEl = boardStageRef.current;
+
+        const next = cloneState(current);
+        next.phase = 'ANIMATING';
+        next.selectedPieceId = pieceId;
+        next.lastTrail = {
+          fromSide: currPiece.side,
+          fromCoord: currPiece.coord,
+          toSide: destSide,
+          toCoord: destCoord,
+          pieceId,
+        };
+        setGame(next);
+
+        const finishMove = () => {
+          setFlyingAnim(null);
+          setBoardCamera({ tx: 0, ty: 0, scale: 1, transitionMs: 560 });
+          setGame((curr) => {
+            const d = cloneState(curr);
+            const movedPiece = d.pieces.find((pc) => pc.id === pieceId);
+            const dp = d.players[owner.id];
+            if (!movedPiece || !dp) {
+              advanceToNextTurn(d);
+              return d;
+            }
+            const cashBefore = dp.cash;
+            const roleLabel = ROLE_META[movedPiece.role].label;
+            const oldSide = movedPiece.side;
+            const oldCoord = movedPiece.coord;
+            movedPiece.side = destSide;
+            movedPiece.coord = destCoord;
+            dp.turnsTaken++;
+            d.logs.unshift({
+              id: d.nextLogId++,
+              round: d.round,
+              turnText: `${dp.name} · T${dp.turnsTaken}`,
+              message: `${roleLabel} moved ${oldSide} ${oldCoord} → ${destSide} ${destCoord}.`,
+              tone: 'move',
+            });
+
+            // Feature 2: Turf Dominance Street Toll Check
+            const turfToll = checkTurfTollEvent(destSide, dp.id, d.pieces, d.players);
+            if (turfToll) {
+              const { turfOwner, tollAmount } = turfToll;
+              applyCashDelta(d, dp, -tollAmount, `Turf Toll on ${destSide}`);
+              applyCashDelta(d, turfOwner, +tollAmount, `Turf Toll from ${dp.name} on ${destSide}`);
+              triggerToast(`🚨 TURF TOLL: ${dp.name} paid $${tollAmount} to ${turfOwner.name} on ${destSide}!`, 'info');
+              d.logs.unshift({
+                id: d.nextLogId++,
+                round: d.round,
+                turnText: `${dp.name} · Turf Toll`,
+                message: `🚨 ${dp.name} stepped into ${turfOwner.name}'s locked turf on ${destSide} and paid a $${tollAmount} street toll!`,
+                tone: 'alert',
+              });
+            }
+
+            // Feature 3: Boss-on-Boss Street Showdown Check
+            const isMovingBoss = movedPiece.role === 'Pimp' || movedPiece.role === 'Kingpin';
+            const rivalBossOnTile = isMovingBoss
+              ? d.pieces.find(
+                  (pc) =>
+                    pc.id !== movedPiece.id &&
+                    pc.side === destSide &&
+                    pc.coord === destCoord &&
+                    pc.ownerId !== dp.id &&
+                    (pc.role === 'Pimp' || pc.role === 'Kingpin'),
+                )
+              : null;
+
+            if (rivalBossOnTile) {
+              const baseStakesBySide: Record<Side, number> = {
+                North: 200,
+                West: 400,
+                South: 600,
+                East: 800,
+              };
+              const isKingpinBonus = movedPiece.role === 'Kingpin' || rivalBossOnTile.role === 'Kingpin';
+              const stakes = baseStakesBySide[destSide] * (isKingpinBonus ? 2 : 1);
+              const rivalOwner = d.players[rivalBossOnTile.ownerId];
+
+              setStreetShowdown({
+                side: destSide,
+                coord: destCoord,
+                challenger: {
+                  playerId: dp.id,
+                  pieceId: movedPiece.id,
+                  role: movedPiece.role,
+                  name: dp.name,
+                  theme: dp.crewTheme ?? dp.homeSide,
+                  isCpu: dp.isCpu,
+                  cash: dp.cash,
+                },
+                defender: {
+                  playerId: rivalOwner.id,
+                  pieceId: rivalBossOnTile.id,
+                  role: rivalBossOnTile.role,
+                  name: rivalOwner.name,
+                  theme: rivalOwner.crewTheme ?? rivalOwner.homeSide,
+                  isCpu: rivalOwner.isCpu,
+                  cash: rivalOwner.cash,
+                },
+                stakes,
+                isKingpinBonus,
+              });
+              d.phase = 'AWAITING_CHOICE';
+              return d;
+            }
+
+            const activeDeckId = d.mysteryDeckId ?? 1;
+            const mysteryCards = shuffleMysteryCardsForVisit(
+              destSide,
+              movedPiece.role,
+              destCoord,
+              activeDeckId,
+            );
+
+            if (!dp.isCpu) {
+              // Human player picks 1 of 4 mystery cards before resolving the square
+              d.phase = 'AWAITING_CHOICE';
+              d.pendingMystery = {
+                playerId: dp.id,
+                pieceId: movedPiece.id,
+                side: destSide,
+                coord: destCoord,
+                role: movedPiece.role,
+                roleLabel,
+                cashBefore,
+                cards: mysteryCards,
+                deckId: activeDeckId,
+              };
+              return d;
+            }
+
+            // AI randomly pulls 1 of the 4 shuffled mystery cards (no 4-card UI modal for AI)
+            const cpuPickedOutcome = mysteryCards[Math.floor(Math.random() * mysteryCards.length)];
+            const followup = resolveOutcomeOnSquare(
+              d,
+              dp.id,
+              movedPiece.id,
+              destSide,
+              destCoord,
+              cpuPickedOutcome,
+            );
+            applyFollowupToState(d, followup, true, dp.id, {
+              pieceId: movedPiece.id,
+              side: destSide,
+              coord: destCoord,
+              roleLabel,
+              role: movedPiece.role,
+              cashBefore,
+              outcome: cpuPickedOutcome,
+            });
+            return d;
+          });
+        };
+
+        if (stageEl && fromEl && toEl) {
+          const stageRect = stageEl.getBoundingClientRect();
+          const cssScale = stageEl.offsetWidth > 0 ? stageRect.width / stageEl.offsetWidth : 1;
+          const r1 = fromEl.getBoundingClientRect();
+          const r2 = toEl.getBoundingClientRect();
+
+          const fromLocalX = (r1.left + r1.width / 2 - stageRect.left) / cssScale;
+          const fromLocalY = (r1.top + r1.height / 2 - stageRect.top) / cssScale;
+          const toLocalX = (r2.left + r2.width / 2 - stageRect.left) / cssScale;
+          const toLocalY = (r2.top + r2.height / 2 - stageRect.top) / cssScale;
+
+          const startCam = computeBoardCamera(fromLocalX, fromLocalY, zoomScale, zoomInMs);
+          const followCam = computeBoardCamera(toLocalX, toLocalY, zoomScale, animDuration);
+
+          if (startCam) {
+            requestAnimationFrame(() => setBoardCamera(startCam));
+          }
+
+          schedule(() => {
+            const artMeta = getPieceArtMeta(owner.crewTheme ?? currPiece.side, currPiece.role);
+            setFlyingAnim({
+              pieceId,
+              icon: ROLE_META[currPiece.role].icon,
+              label: getPieceDisplayName(currPiece, ROLE_META[currPiece.role].label),
+              color: owner.color,
+              fromX: fromLocalX,
+              fromY: fromLocalY,
+              toX: toLocalX,
+              toY: toLocalY,
+              destSide,
+              destCoord,
+              artwork: artMeta?.src ?? null,
+              artworkFaces: artMeta?.faces,
+              customization: currPiece.customization,
+              crewTheme: owner.crewTheme ?? currPiece.side,
+              role: currPiece.role,
+              durationMs: animDuration,
+            });
+            if (followCam) setBoardCamera(followCam);
+            if (isCpuMove && currPiece.side !== destSide) {
+              schedule(
+                () => scrollToQuadrant(destSide, Math.round(animDuration * 0.72), undefined, { aiAuto: true }),
+                380,
+              );
+            }
+            schedule(finishMove, animDuration + 100);
+          }, zoomInMs + 60);
+        } else {
+          schedule(finishMove, isCpuMove ? 900 : 120);
+        }
+      };
+
+      // Make sure the character's quadrant is framed in the viewport before zooming onto them
+      const quadEl = document.getElementById(`quad-${piece.side}`);
+      const headerHeight = headerRef.current?.getBoundingClientRect().height ?? 84;
+      const quadRect = quadEl?.getBoundingClientRect();
+      const needsScroll =
+        !quadRect || quadRect.top < headerHeight - 8 || quadRect.bottom > window.innerHeight - 30;
+
+      if (needsScroll && !(isCpuMove && userScrolledDuringAiTurnRef.current)) {
+        scrollToQuadrant(
+          piece.side,
+          480,
+          beginZoomAndWalk,
+          isCpuMove ? { aiAuto: true } : undefined,
+        );
+      } else {
+        beginZoomAndWalk();
+      }
+    },
+    [applyFollowupToState, computeBoardCamera, schedule, scrollToQuadrant],
+  );
+
+  const handleResolveShowdown = useCallback(
+    (result: { winnerId: number; loserId: number; stakes: number; isEviction: boolean }) => {
+      const activeShowdown = streetShowdown;
+      setStreetShowdown(null);
+      if (!activeShowdown) return;
+
+      setGame((curr) => {
+        const d = cloneState(curr);
+        const winnerPlayer = d.players[result.winnerId];
+        const loserPlayer = d.players[result.loserId];
+        if (!winnerPlayer || !loserPlayer) return d;
+
+        applyCashDelta(d, winnerPlayer, +result.stakes, `Won Street Showdown on ${activeShowdown.side}`);
+        applyCashDelta(d, loserPlayer, -result.stakes, `Lost Street Showdown on ${activeShowdown.side}`);
+
+        d.logs.unshift({
+          id: d.nextLogId++,
+          round: d.round,
+          turnText: `Showdown · ${activeShowdown.side} ${activeShowdown.coord}`,
+          message: `⚔️ SHOWDOWN: ${winnerPlayer.name} rolled higher and won $${result.stakes.toLocaleString()} from ${loserPlayer.name}!`,
+          tone: 'gain',
+        });
+
+        const isChallengerWinner = result.winnerId === activeShowdown.challenger.playerId;
+        const loserPieceId = isChallengerWinner
+          ? activeShowdown.defender.pieceId
+          : activeShowdown.challenger.pieceId;
+        const loserPiece = d.pieces.find((pc) => pc.id === loserPieceId);
+
+        if (result.isEviction && loserPiece) {
+          const evictionCoord = findAdjacentEvictionCoord(d, activeShowdown.side, activeShowdown.coord);
+          loserPiece.coord = evictionCoord;
+          loserPlayer.skipNextTurn = true;
+          sfx.eviction();
+          d.logs.unshift({
+            id: d.nextLogId++,
+            round: d.round,
+            turnText: `${loserPlayer.name} · Evicted`,
+            message: `🚫 CORNER EVICTION: ${loserPlayer.name} had no cash to pay — shoved to ${activeShowdown.side} ${evictionCoord} and stunned for next turn!`,
+            tone: 'loss',
+          });
+          triggerToast(`🚫 ${loserPlayer.name} was evicted to ${activeShowdown.side} ${evictionCoord}!`, 'info');
+        }
+
+        if (checkWinner(d)) {
+          return d;
+        }
+
+        const challengerPiece = d.pieces.find((pc) => pc.id === activeShowdown.challenger.pieceId);
+        const challengerPlayer = d.players[activeShowdown.challenger.playerId];
+
+        if (!isChallengerWinner && result.isEviction) {
+          if (challengerPlayer?.isCpu) {
+            finishCpuTurnAfterResult();
+          } else if (challengerPlayer) {
+            enterPostMoveOrAdvance(d, challengerPlayer);
+          }
+          return d;
+        }
+
+        const activeDeckId = d.mysteryDeckId ?? 1;
+        const mysteryCards = shuffleMysteryCardsForVisit(
+          activeShowdown.side,
+          challengerPiece?.role ?? 'Pimp',
+          activeShowdown.coord,
+          activeDeckId,
+        );
+
+        if (challengerPlayer && !challengerPlayer.isCpu && challengerPiece) {
+          d.phase = 'AWAITING_CHOICE';
+          d.pendingMystery = {
+            playerId: challengerPlayer.id,
+            pieceId: challengerPiece.id,
+            side: activeShowdown.side,
+            coord: activeShowdown.coord,
+            role: challengerPiece.role,
+            roleLabel: ROLE_META[challengerPiece.role].label,
+            cashBefore: challengerPlayer.cash,
+            cards: mysteryCards,
+            deckId: activeDeckId,
+          };
+          return d;
+        }
+
+        if (challengerPlayer && challengerPlayer.isCpu && challengerPiece) {
+          const cpuPickedOutcome =
+            activeShowdown.pendingMysteryOutcome ??
+            mysteryCards[Math.floor(Math.random() * mysteryCards.length)];
+          const followup = resolveOutcomeOnSquare(
+            d,
+            challengerPlayer.id,
+            challengerPiece.id,
+            activeShowdown.side,
+            activeShowdown.coord,
+            cpuPickedOutcome,
+          );
+          applyFollowupToState(d, followup, true, challengerPlayer.id, {
+            pieceId: challengerPiece.id,
+            side: activeShowdown.side,
+            coord: activeShowdown.coord,
+            roleLabel: ROLE_META[challengerPiece.role].label,
+            role: challengerPiece.role,
+            cashBefore: challengerPlayer.cash,
+            outcome: cpuPickedOutcome,
+          });
+        }
+
+        return d;
+      });
+    },
+    [applyFollowupToState, finishCpuTurnAfterResult, streetShowdown, triggerToast],
+  );
+
+  const performCarRide = useCallback(
+    (
+      pieceId: number,
+      destSide: Side,
+      destCoord: Coord,
+      options?: { alreadyBoarded?: boolean },
+    ) => {
+      const current = gameRef.current;
+      const currPiece = current.pieces.find((pc) => pc.id === pieceId);
+      if (!currPiece) return;
+      const owner = current.players[currPiece.ownerId];
+      if (!owner || owner.eliminated || !owner.hasCar) return;
+
+      const fromEl = cellRefs.current.get(`${currPiece.side}:${currPiece.coord}`);
+      const toEl = cellRefs.current.get(`${destSide}:${destCoord}`);
+      const driveTotalMs = options?.alreadyBoarded ? 4000 : 4200;
+
+      setUsingCar(false);
+      setRidingCarPieceId(null);
+      setShowCarRideSideModal(false);
+      sfx.carRide();
+
+      const next = cloneState(current);
+      next.phase = 'ANIMATING';
+      next.selectedPieceId = pieceId;
+      next.lastTrail = {
+        fromSide: currPiece.side,
+        fromCoord: currPiece.coord,
+        toSide: destSide,
+        toCoord: destCoord,
+        pieceId,
+      };
+      setGame(next);
+
+      const finishCarRide = () => {
+        setFlyingAnim(null);
+        setBoardCamera({ tx: 0, ty: 0, scale: 1, transitionMs: 420 });
+        setGame((curr) => {
+          const d = cloneState(curr);
+          const movedPiece = d.pieces.find((pc) => pc.id === pieceId);
+          const dp = d.players[owner.id];
+          if (!movedPiece || !dp) {
+            advanceToNextTurn(d);
+            return d;
+          }
+          const roleLabel = ROLE_META[movedPiece.role].label;
+          const oldSide = movedPiece.side;
+          const oldCoord = movedPiece.coord;
+          movedPiece.side = destSide;
+          movedPiece.coord = destCoord;
+          dp.turnsTaken++;
+          d.lastOutcomeBanner = {
+            side: destSide,
+            coord: destCoord,
+            role: movedPiece.role,
+            label: `Cruised in whip from ${oldSide} ${oldCoord} — turn ended (no square action)`,
+            playerName: dp.name,
+            tone: 'neutral',
+          };
+          d.logs.unshift({
+            id: d.nextLogId++,
+            round: d.round,
+            turnText: `${dp.name} · T${dp.turnsTaken}`,
+            message: `${roleLabel} drove the car ${oldSide} ${oldCoord} → ${destSide} ${destCoord} (turn ended — no square action).`,
+            tone: 'move',
+          });
+          // Turn ends immediately — no landing square outcome is triggered.
+          advanceToNextTurn(d);
+          return d;
+        });
+      };
+
+      const stageEl = boardStageRef.current;
+      if (fromEl && toEl && stageEl) {
+        const stageRect = stageEl.getBoundingClientRect();
+        const cssScale = stageEl.offsetWidth > 0 ? stageRect.width / stageEl.offsetWidth : 1;
+        const r1 = fromEl.getBoundingClientRect();
+        const r2 = toEl.getBoundingClientRect();
+        const artMeta = getPieceArtMeta(owner.crewTheme ?? currPiece.side, currPiece.role);
+        setFlyingAnim({
+          pieceId,
+          icon: ROLE_META[currPiece.role].icon,
+          label: getPieceDisplayName(currPiece, ROLE_META[currPiece.role].label),
+          color: owner.color,
+          fromX: (r1.left + r1.width / 2 - stageRect.left) / cssScale,
+          fromY: (r1.top + r1.height / 2 - stageRect.top) / cssScale,
+          toX: (r2.left + r2.width / 2 - stageRect.left) / cssScale,
+          toY: (r2.top + r2.height / 2 - stageRect.top) / cssScale,
+          destSide,
+          destCoord,
+          artwork: artMeta?.src ?? null,
+          artworkFaces: artMeta?.faces,
+          customization: currPiece.customization,
+          carMode: true,
+          alreadyBoarded: Boolean(options?.alreadyBoarded),
+          carCustom: owner.carCustom,
+          crewTheme: owner.crewTheme ?? currPiece.side,
+          role: currPiece.role,
+          durationMs: driveTotalMs,
+        });
+        if (currPiece.side !== destSide) {
+          schedule(
+            () => scrollToQuadrant(destSide, 1250, undefined, owner.isCpu ? { aiAuto: true } : undefined),
+            options?.alreadyBoarded ? 450 : 750,
+          );
+        } else {
+          schedule(
+            () => scrollToQuadrant(destSide, 800, undefined, owner.isCpu ? { aiAuto: true } : undefined),
+            120,
+          );
+        }
+        schedule(finishCarRide, driveTotalMs + 120);
+      } else {
+        schedule(finishCarRide, 400);
+      }
+    },
+    [schedule, scrollToQuadrant],
+  );
+
+  // Paced AI turn sequence:
+  // 1. Show top banner "{Name}'s Turn" (no side name)
+  // 2. Smoothly scroll (~2.4s) to the AI's quadrant (unless user manually scrolled!)
+  // 3. Pause 2 seconds
+  // 4. Draw card & show "{Name} Drew {Card}" popup with Watch Move / Continue
+  useEffect(() => {
+    if (
+      showNewGameDraft ||
+      celebration ||
+      (game.pendingJobPayouts && game.pendingJobPayouts.length > 0) ||
+      game.phase !== 'NEED_DRAW'
+    ) {
+      return;
+    }
+    const p = currentPlayer(game);
+    if (!p || !p.isCpu || p.eliminated) {
+      aiTurnStartedKeyRef.current = null;
+      if (p && !p.isCpu) {
+        userScrolledDuringAiTurnRef.current = false;
+      }
+      return;
+    }
+
+    const turnKey = `${game.round}-${game.turn}-${game.turnIndex}-${p.turnsTaken}`;
+    if (aiTurnStartedKeyRef.current === turnKey) return;
+    aiTurnStartedKeyRef.current = turnKey;
+
+    const myPcs = playerPieces(game, p.id);
+    const focusSide: Side = myPcs[0]?.side ?? p.homeSide;
+
+    scrollToQuadrant(focusSide, AI_SCROLL_MS, () => {
+      schedule(() => {
+        const prev = gameRef.current;
+        if (prev.phase !== 'NEED_DRAW') return;
+        const cp = currentPlayer(prev);
+        if (!cp.isCpu || cp.eliminated) return;
+
+        const continueCpuDraw = (readyState: GameState) => {
+          if (readyState.phase !== 'NEED_DRAW') return;
+          const activeCp = currentPlayer(readyState);
+          if (!activeCp.isCpu || activeCp.eliminated) return;
+
+          const drawn = drawCardIntoState(readyState);
+          const choice = chooseBestCpuMove(drawn, currentPlayer(drawn));
+          const card = drawn.drawnCard!;
+          const aiName = shortPlayerName(activeCp);
+
+          const showCardAndAutoMove = (prompt: AiDrawPrompt) => {
+            setAiDrawPrompt(prompt);
+            schedule(() => {
+              setAiDrawPrompt(null);
+              if (prompt.pieceId !== null && prompt.dest) {
+                performMove(prompt.pieceId, prompt.dest.side, prompt.dest.coord, true);
+              } else {
+                finishCpuTurnAfterResult();
+              }
+            }, 1620);
+          };
+
+          if (!choice) {
+            const fallbackPiece = playerPieces(drawn, activeCp.id)[0];
+            const side = fallbackPiece?.side ?? activeCp.homeSide;
+            setGame({ ...drawn, phase: 'AWAITING_CHOICE' });
+            scrollToQuadrant(side, 700, () => {
+              showCardAndAutoMove({
+                playerId: activeCp.id,
+                name: aiName,
+                color: activeCp.color,
+                card,
+                pieceId: null,
+                dest: null,
+                side,
+              });
+            }, { aiAuto: true });
+            return;
+          }
+
+          drawn.selectedPieceId = choice.piece.id;
+          setGame({ ...drawn, phase: 'AWAITING_CHOICE' });
+          scrollToQuadrant(choice.piece.side, 600, () => {
+            showCardAndAutoMove({
+              playerId: activeCp.id,
+              name: aiName,
+              color: activeCp.color,
+              card,
+              pieceId: choice.piece.id,
+              dest: choice.dest,
+              side: choice.piece.side,
+            });
+          }, { aiAuto: true });
+        };
+
+        // Strict rule: AI must buy, upgrade, or shoot BEFORE drawing a card (shooting ends turn immediately)
+        const dPre = cloneState(prev);
+        const crewEvents = runCpuPreDraw(dPre, cp.id, { silentShotSfx: true });
+        if (crewEvents.length > 0) {
+          const cpuEndedTurnByShooting =
+            dPre.players[cp.id].turnsTaken > prev.players[cp.id].turnsTaken ||
+            dPre.phase === 'GAME_OVER';
+          if (cpuEndedTurnByShooting) {
+            const shotTargetBefore = prev.pieces.find((beforePc) => {
+              if (beforePc.ownerId === cp.id) return false;
+              const afterPc = dPre.pieces.find((x) => x.id === beforePc.id);
+              return !afterPc || afterPc.shots > beforePc.shots;
+            });
+            const aiShooterBefore = shotTargetBefore
+              ? prev.pieces.find(
+                  (pc) =>
+                    pc.ownerId === cp.id &&
+                    (pc.role === 'Pimp' || pc.role === 'Kingpin') &&
+                    pc.hasGun &&
+                    pc.side === shotTargetBefore.side,
+                )
+              : undefined;
+            const showAiShotDone = () => {
+              setGame(dPre);
+              setCelebration({
+                title: `${shortPlayerName(cp)} Shot an Outsider!`,
+                items: crewEvents,
+                accentColor: '#ef4444',
+                autoCloseMs: 2600,
+                onDone: () => setCelebration(null),
+              });
+            };
+            if (aiShooterBefore && shotTargetBefore) {
+              scrollToQuadrant(
+                shotTargetBefore.side,
+                520,
+                () => {
+                  launchShootout(prev, aiShooterBefore, shotTargetBefore, showAiShotDone);
+                },
+                { aiAuto: true },
+              );
+              return;
+            }
+            showAiShotDone();
+            return;
+          }
+          setGame(dPre);
+          setCelebration({
+            title: `${shortPlayerName(cp)} Built Their Crew!`,
+            items: crewEvents,
+            accentColor: cp.color,
+            autoCloseMs: 2600,
+            onDone: () => {
+              setCelebration(null);
+              continueCpuDraw(dPre);
+            },
+          });
+          return;
+        }
+
+        continueCpuDraw(prev);
+      }, AI_PAUSE_BEFORE_DRAW_MS);
+    });
+  }, [finishCpuTurnAfterResult, game, launchShootout, performMove, schedule, scrollToQuadrant, showNewGameDraft]);
+
+  // Automatically scroll smoothly so Draw Card sits near the middle of the screen on your turn
+  useEffect(() => {
+    if (
+      showNewGameDraft ||
+      celebration ||
+      (game.pendingJobPayouts && game.pendingJobPayouts.length > 0) ||
+      resultPopup ||
+      aiDrawPrompt ||
+      bossConfrontation ||
+      shootout ||
+      game.phase !== 'NEED_DRAW'
+    ) {
+      return;
+    }
+    const p = currentPlayer(game);
+    if (!p || p.isCpu || p.eliminated) {
+      humanTurnScrollKeyRef.current = null;
+      return;
+    }
+
+    const turnKey = `${game.round}-${game.turn}-${game.turnIndex}-${p.turnsTaken}`;
+    if (humanTurnScrollKeyRef.current === turnKey) return;
+
+    const id = window.setTimeout(() => {
+      humanTurnScrollKeyRef.current = turnKey;
+      scrollToDrawCard(850);
+    }, 120);
+    return () => window.clearTimeout(id);
+  }, [
+    aiDrawPrompt,
+    bossConfrontation,
+    celebration,
+    game,
+    resultPopup,
+    scrollToDrawCard,
+    showNewGameDraft,
+  ]);
+
+  const jobPayoutSoundKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const payouts = game.pendingJobPayouts;
+    if (
+      !payouts ||
+      payouts.length === 0 ||
+      showNewGameDraft ||
+      celebration ||
+      resultPopup ||
+      bossConfrontation
+    ) {
+      if (!payouts || payouts.length === 0) {
+        jobPayoutSoundKeyRef.current = null;
+      }
+      return;
+    }
+    const key = `${game.round}-${game.turn}-${payouts.map((e) => `${e.playerId}-${e.pieceId}-${e.amount}`).join(',')}`;
+    if (jobPayoutSoundKeyRef.current !== key) {
+      jobPayoutSoundKeyRef.current = key;
+      sfx.jobHooray();
+    }
+  }, [bossConfrontation, celebration, game.pendingJobPayouts, game.round, game.turn, resultPopup, showNewGameDraft]);
+
+  const handleOpenNewGameDraft = useCallback(() => {
+    clearTimers();
+    setBoardCamera({ tx: 0, ty: 0, scale: 1, transitionMs: 320 });
+    setCryingPieceId(null);
+    setPunchedPieceId(null);
+    setShootout(null);
+    setStreetShowdown(null);
+    setShowTurfRadar(false);
+    setShowBuyModal(false);
+    setShowShootModal(false);
+    setShowUpgradeModal(false);
+    setShowNewGameDraft(true);
+  }, [clearTimers]);
+
+  const handleCompleteNewGameDraft = useCallback(
+    (slots: DraftSlot[]) => {
+      clearTimers();
+      aiTurnStartedKeyRef.current = null;
+      humanTurnScrollKeyRef.current = null;
+      userScrolledDuringAiTurnRef.current = false;
+      setBoardCamera({ tx: 0, ty: 0, scale: 1, transitionMs: 320 });
+      setFlyingAnim(null);
+      setBossConfrontation(null);
+      setShootout(null);
+      setCryingPieceId(null);
+      setPunchedPieceId(null);
+      setAiDrawPrompt(null);
+      setResultPopup(null);
+      setCelebration(null);
+      setShowBuyModal(false);
+      setShowShootModal(false);
+      setShowUpgradeModal(false);
+      setShowPiecePicker(false);
+      setUsingCar(false);
+      setRidingCarPieceId(null);
+      setShowCarRideCharModal(false);
+      setShowCarRideSideModal(false);
+      setCarBoarding(null);
+      setShowNewGameDraft(false);
+      setAiCount(Math.max(1, slots.length - 1));
+      const newGame = createInitialGameFromDraft(slots, {
+        avoidMysteryDeckId: gameRef.current.mysteryDeckId,
+      });
+      const deckEdition = getMysteryDeckEdition(newGame.mysteryDeckId);
+      setGame(newGame);
+      triggerToast(`Dealt Mystery Deck #${deckEdition.id}: ${deckEdition.name}`, 'info');
+      if (slots[0] && !slots[0].isCpu) {
+        scrollToDrawCard(700);
+      } else {
+        scrollToTop(700, { aiAuto: true });
+      }
+    },
+    [clearTimers, scrollToDrawCard, scrollToTop, triggerToast],
+  );
+
+  const handlePickCarRider = useCallback(
+    (piece: Piece) => {
+      const current = gameRef.current;
+      const owner = current.players[piece.ownerId];
+      if (!owner || !owner.hasCar) return;
+      setShowCarRideCharModal(false);
+      setGame((prev) => ({ ...prev, selectedPieceId: piece.id }));
+
+      const startBoarding = () => {
+        const cellEl = cellRefs.current.get(`${piece.side}:${piece.coord}`);
+        const stageEl = boardStageRef.current;
+        const artMeta = getPieceArtMeta(owner.crewTheme ?? piece.side, piece.role);
+        const charName = getPieceDisplayName(piece, ROLE_META[piece.role].label);
+
+        if (cellEl && stageEl) {
+          const stageRect = stageEl.getBoundingClientRect();
+          const cssScale = stageEl.offsetWidth > 0 ? stageRect.width / stageEl.offsetWidth : 1;
+          const r = cellEl.getBoundingClientRect();
+          const fromX = (r.left + r.width / 2 - stageRect.left) / cssScale;
+          const fromY = (r.top + r.height / 2 - stageRect.top) / cssScale;
+          const colNum = parseInt(piece.coord[1] ?? '2', 10);
+          // Park inside the same quadrant (right side for cols 1–2, left side for cols 3–4)
+          const parkOffsetX = colNum <= 2 ? Math.min(115, r.width * 1.15) : -Math.min(115, r.width * 1.15);
+          sfx.carBoard();
+          setCarBoarding({
+            pieceId: piece.id,
+            name: charName,
+            role: piece.role,
+            icon: ROLE_META[piece.role].icon,
+            color: owner.color,
+            side: piece.side,
+            coord: piece.coord,
+            fromX,
+            fromY,
+            carX: fromX + parkOffsetX,
+            carY: fromY + 6,
+            artwork: artMeta?.src ?? null,
+            artworkFaces: artMeta?.faces,
+            crewTheme: owner.crewTheme ?? piece.side,
+            carCustom: owner.carCustom,
+          });
+        } else {
+          setRidingCarPieceId(piece.id);
+          triggerToast(`${charName} is in the whip! Draw your card to drive`, 'info');
+          scrollToDrawCard(500);
+        }
+      };
+
+      scrollToQuadrant(piece.side, 650, startBoarding);
+    },
+    [scrollToDrawCard, scrollToQuadrant, triggerToast],
+  );
+
+  const handleCarBoardingComplete = useCallback(() => {
+    setCarBoarding((current) => {
+      if (current) {
+        setRidingCarPieceId(current.pieceId);
+        triggerToast(`${current.name} is in the whip! Draw your card to drive`, 'info');
+      }
+      return null;
+    });
+    scrollToDrawCard(750);
+  }, [scrollToDrawCard, triggerToast]);
+
+  const latestSavedMeta = useMemo(() => getLatestSavedSlotMeta(slotMetas), [slotMetas]);
+  const savedSlotCount = useMemo(() => countSavedSlots(slotMetas), [slotMetas]);
+
+  const handleSaveToSlot = useCallback(
+    (slot: SaveSlotNumber, slotName: string) => {
+      const current = gameRef.current;
+      if (!current) return;
+      const meta = saveGameToSlot(slot, current, aiCount, slotName);
+      if (meta) {
+        sfx.gain();
+        setSaveFeedback(true);
+        setSlotMetas(getAllSavedSlotMetas());
+        setSaveSlotsModalTab(null);
+        triggerToast(`Saved to Slot ${slot} ("${meta.slotName}") · Rd ${current.round}`);
+        window.setTimeout(() => setSaveFeedback(false), 2400);
+      } else {
+        triggerToast('Could not save game to browser storage', 'info');
+      }
+    },
+    [aiCount, triggerToast],
+  );
+
+  const handleApplyLoadedGame = useCallback(
+    (payload: NonNullable<ReturnType<typeof loadGameFromSlot>>) => {
+      clearTimers();
+      aiTurnStartedKeyRef.current = null;
+      humanTurnScrollKeyRef.current = null;
+      userScrolledDuringAiTurnRef.current = false;
+      setBoardCamera({ tx: 0, ty: 0, scale: 1, transitionMs: 320 });
+      setFlyingAnim(null);
+      setBossConfrontation(null);
+      setShootout(null);
+      setCryingPieceId(null);
+      setPunchedPieceId(null);
+      setAiDrawPrompt(null);
+      setResultPopup(null);
+      setCelebration(null);
+      setShowBuyModal(false);
+      setShowShootModal(false);
+      setShowUpgradeModal(false);
+      setShowPiecePicker(false);
+      setCharCustomizer(null);
+      setCarCustomizerMode(null);
+      setShowRulesModal(false);
+      setShowCheckMoneyModal(false);
+      setUsingCar(false);
+      setRidingCarPieceId(null);
+      setShowCarRideCharModal(false);
+      setShowCarRideSideModal(false);
+      setCarBoarding(null);
+      setShowNewGameDraft(false);
+      setSaveSlotsModalTab(null);
+
+      // Ensure a loaded save whose active player is CPU never stalls in a non-start phase
+      const loadedGame = payload.game;
+      const loadedActive = currentPlayer(loadedGame);
+      if (
+        loadedActive?.isCpu &&
+        loadedGame.phase !== 'NEED_DRAW' &&
+        loadedGame.phase !== 'GAME_OVER'
+      ) {
+        advanceToNextTurn(loadedGame);
+      }
+
+      setAiCount(payload.aiCount);
+      setGame(loadedGame);
+      setSlotMetas(getAllSavedSlotMetas());
+      sfx.jobHooray();
+      triggerToast(
+        `Loaded Slot ${payload.slot} ("${payload.meta.slotName}") · Rd ${loadedGame.round}`,
+      );
+
+      const active = currentPlayer(loadedGame);
+      if (active && !active.isCpu) {
+        scrollToDrawCard(700);
+      } else {
+        scrollToTop(700);
+      }
+    },
+    [clearTimers, scrollToDrawCard, scrollToTop, triggerToast],
+  );
+
+  const handleLoadFromSlot = useCallback(
+    (slot: SaveSlotNumber) => {
+      const payload = loadGameFromSlot(slot);
+      if (!payload) {
+        triggerToast(`Slot ${slot} is empty or unreadable`, 'info');
+        setSlotMetas(getAllSavedSlotMetas());
+        return;
+      }
+      handleApplyLoadedGame(payload);
+    },
+    [handleApplyLoadedGame, triggerToast],
+  );
+
+  const handleDeleteSlot = useCallback(
+    (slot: SaveSlotNumber) => {
+      deleteSaveSlot(slot);
+      setSlotMetas(getAllSavedSlotMetas());
+      triggerToast(`Cleared Save Slot ${slot}`, 'info');
+    },
+    [triggerToast],
+  );
+
+  const handleDrawCard = useCallback(() => {
+    const prev = gameRef.current;
+    if (prev.phase !== 'NEED_DRAW' || currentPlayer(prev).isCpu) return;
+    setShowBuyModal(false);
+    setShowUpgradeModal(false);
+    setUsingCar(false);
+    const drawn = drawCardIntoState(prev);
+    const cp = currentPlayer(drawn);
+    const cpPieces = playerPieces(drawn, cp.id);
+    const hasMove =
+      hasAnyLegalMoveForPlayer(drawn, cp.id) || hasAnyCarMoveForPlayer(drawn, cp.id);
+    setGame(drawn);
+
+    if (!hasMove) {
+      schedule(() => {
+        scrollToYourPieces();
+        setResultPopup({
+          headline: `No Legal Move for ${drawn.drawnCard}`,
+          subtext: "A piece can't stay on its current square — tap End Turn.",
+          tone: 'neutral',
+          buttonLabel: 'End Turn',
+          onDone: () => {
+            setResultPopup(null);
+            setGame((curr) => {
+              const next = cloneState(curr);
+              advanceToNextTurn(next);
+              return next;
+            });
+          },
+        });
+      }, 940);
+      return;
+    }
+
+    // Wait for the 3D square card flip to finish landing onto the Discard Stack before advancing
+    const boardedPiece =
+      ridingCarPieceId !== null
+        ? cpPieces.find((pc) => pc.id === ridingCarPieceId)
+        : undefined;
+    if (boardedPiece && cp.hasCar) {
+      schedule(() => {
+        setShowCarRideSideModal(true);
+      }, 940);
+    } else if (cpPieces.length > 1 || cp.hasCar) {
+      schedule(() => {
+        setShowPiecePicker(true);
+      }, 940);
+    } else if (cpPieces[0]) {
+      schedule(() => {
+        scrollToQuadrant(cpPieces[0].side);
+      }, 940);
+    }
+  }, [ridingCarPieceId, schedule, scrollToQuadrant, scrollToYourPieces]);
+
+  const handleEndTurn = useCallback(() => {
+    setUsingCar(false);
+    setRidingCarPieceId(null);
+    setShowCarRideCharModal(false);
+    setShowCarRideSideModal(false);
+    setCarBoarding(null);
+    setShowBuyModal(false);
+    setShowUpgradeModal(false);
+    setShowPiecePicker(false);
+    setGame((prev) => {
+      if (prev.phase !== 'POST_MOVE' && prev.phase !== 'NEED_MOVE') return prev;
+      if (currentPlayer(prev).isCpu) return prev;
+      const next = cloneState(prev);
+      advanceToNextTurn(next);
+      return next;
+    });
+  }, []);
+
+  // Keyboard shortcut: Space/Enter draws card
+  useEffect(() => {
+    if (
+      showRulesModal ||
+      showBuyModal ||
+      showUpgradeModal ||
+      showPiecePicker ||
+      showCarRideCharModal ||
+      showCarRideSideModal ||
+      carBoarding ||
+      charCustomizer ||
+      carCustomizerMode ||
+      celebration ||
+      aiDrawPrompt ||
+      resultPopup ||
+      game.pendingMystery ||
+      (game.pendingJobPayouts && game.pendingJobPayouts.length > 0)
+    ) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (e.key === ' ' || e.key === 'Enter') {
+        if (game.phase === 'NEED_DRAW' && !currentPlayer(game).isCpu) {
+          e.preventDefault();
+          handleDrawCard();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    game.phase,
+    game.pendingMystery,
+    game.pendingJobPayouts,
+    showRulesModal,
+    showBuyModal,
+    showUpgradeModal,
+    showPiecePicker,
+    showCarRideCharModal,
+    showCarRideSideModal,
+    carBoarding,
+    charCustomizer,
+    carCustomizerMode,
+    celebration,
+    aiDrawPrompt,
+    resultPopup,
+    handleDrawCard,
+  ]);
+
+  const activePlayer = currentPlayer(game);
+  const humanPlayer = game.players.find((p) => !p.isCpu) ?? game.players[0];
+  const isHumanTurn = activePlayer && !activePlayer.isCpu && game.phase !== 'GAME_OVER';
+  const myPieces = useMemo(
+    () => (humanPlayer ? playerPieces(game, humanPlayer.id) : []),
+    [game, humanPlayer],
+  );
+  const selectedPiece = useMemo(
+    () => myPieces.find((pc) => pc.id === game.selectedPieceId) ?? myPieces[0],
+    [game.selectedPieceId, myPieces],
+  );
+
+  useEffect(() => {
+    if (game.phase !== 'NEED_MOVE' && usingCar) {
+      setUsingCar(false);
+    }
+    if (
+      ridingCarPieceId !== null &&
+      (!isHumanTurn ||
+        !humanPlayer?.hasCar ||
+        (game.phase !== 'NEED_DRAW' && game.phase !== 'NEED_MOVE') ||
+        !myPieces.some((pc) => pc.id === ridingCarPieceId))
+    ) {
+      setRidingCarPieceId(null);
+      setShowCarRideSideModal(false);
+    }
+  }, [game.phase, humanPlayer?.hasCar, isHumanTurn, myPieces, ridingCarPieceId, usingCar]);
+
+  const legalDests = useMemo(() => {
+    if (!isHumanTurn || game.phase !== 'NEED_MOVE' || !selectedPiece) return [];
+    return usingCar
+      ? getCarDestinations(game, selectedPiece)
+      : getLegalDestinations(game, selectedPiece);
+  }, [game, isHumanTurn, selectedPiece, usingCar]);
+
+  const canUseCar = Boolean(
+    isHumanTurn &&
+      humanPlayer?.hasCar &&
+      game.phase === 'NEED_MOVE' &&
+      hasAnyCarMoveForPlayer(game, activePlayer.id),
+  );
+
+  const playerIsStuck = Boolean(
+    isHumanTurn &&
+      game.phase === 'NEED_MOVE' &&
+      !hasAnyLegalMoveForPlayer(game, activePlayer.id) &&
+      !hasAnyCarMoveForPlayer(game, activePlayer.id),
+  );
+
+  const handlePlaceBodyguard = useCallback(
+    (destSide: Side, destCoord: Coord) => {
+      const prev = gameRef.current;
+      if (prev.phase !== 'POSITIONING_BG' || !prev.positioningBg) return;
+      const bgId = prev.positioningBg.selectedBgId;
+      const bg = prev.pieces.find((pc) => pc.id === bgId);
+      if (!bg) return;
+      const owner = prev.players[bg.ownerId];
+      if (!owner) return;
+
+      const fromEl = cellRefs.current.get(`${bg.side}:${bg.coord}`);
+      const toEl = cellRefs.current.get(`${destSide}:${destCoord}`);
+
+      const next = cloneState(prev);
+      next.phase = 'ANIMATING';
+      next.positioningBg = null;
+      next.lastTrail = {
+        fromSide: bg.side,
+        fromCoord: bg.coord,
+        toSide: destSide,
+        toCoord: destCoord,
+        pieceId: bg.id,
+      };
+      setGame(next);
+
+      const finish = () => {
+        setFlyingAnim(null);
+        setGame((curr) => {
+          const d = cloneState(curr);
+          const targetBg = d.pieces.find((pc) => pc.id === bgId);
+          if (targetBg) {
+            const oldSide = targetBg.side;
+            const oldCoord = targetBg.coord;
+            targetBg.side = destSide;
+            targetBg.coord = destCoord;
+            d.logs.unshift({
+              id: d.nextLogId++,
+              round: d.round,
+              turnText: `${owner.name} · T${owner.turnsTaken}`,
+              message: `Repositioned Bodyguard from ${oldSide} ${oldCoord} → ${destSide} ${destCoord}.`,
+              tone: 'move',
+            });
+          }
+          enterPostMoveOrAdvance(d, d.players[owner.id]);
+          return d;
+        });
+      };
+
+      const stageEl = boardStageRef.current;
+      if (fromEl && toEl && stageEl) {
+        const stageRect = stageEl.getBoundingClientRect();
+        const cssScale = stageEl.offsetWidth > 0 ? stageRect.width / stageEl.offsetWidth : 1;
+        const r1 = fromEl.getBoundingClientRect();
+        const r2 = toEl.getBoundingClientRect();
+        const bgArtMeta = getPieceArtMeta(owner.crewTheme ?? bg.side, bg.role);
+        setFlyingAnim({
+          pieceId: bg.id,
+          icon: ROLE_META.BG.icon,
+          label: getPieceDisplayName(bg, 'Bodyguard'),
+          color: owner.color,
+          fromX: (r1.left + r1.width / 2 - stageRect.left) / cssScale,
+          fromY: (r1.top + r1.height / 2 - stageRect.top) / cssScale,
+          toX: (r2.left + r2.width / 2 - stageRect.left) / cssScale,
+          toY: (r2.top + r2.height / 2 - stageRect.top) / cssScale,
+          destSide,
+          destCoord,
+          artwork: bgArtMeta?.src ?? null,
+          artworkFaces: bgArtMeta?.faces,
+          customization: bg.customization,
+          crewTheme: owner.crewTheme ?? bg.side,
+          role: bg.role,
+          durationMs: GAME_CONFIG.MOVE_ANIM_MS,
+        });
+        schedule(finish, GAME_CONFIG.MOVE_ANIM_MS + 40);
+      } else {
+        schedule(finish, 120);
+      }
+    },
+    [schedule],
+  );
+
+  const handleCellClick = (side: Side, coord: Coord) => {
+    if (!isHumanTurn) return;
+    if (game.phase === 'POSITIONING_BG') {
+      handlePlaceBodyguard(side, coord);
+      return;
+    }
+    if (game.phase !== 'NEED_MOVE') return;
+    const legal = legalDests.find((d) => d.side === side && d.coord === coord);
+    if (legal && selectedPiece) {
+      if (legal.moveType === 'car_ride') {
+        performCarRide(selectedPiece.id, side, coord);
+      } else {
+        performMove(selectedPiece.id, side, coord, false);
+      }
+      return;
+    }
+    const ownPieceHere = game.pieces.find(
+      (pc) => pc.ownerId === activePlayer.id && pc.side === side && pc.coord === coord,
+    );
+    if (ownPieceHere) {
+      setGame((prev) => ({ ...prev, selectedPieceId: ownPieceHere.id }));
+    }
+  };
+
+  const canEndTurn = Boolean(isHumanTurn && (game.phase === 'POST_MOVE' || playerIsStuck));
+  const canBuyOrUpgrade = Boolean(isHumanTurn && game.phase === 'NEED_DRAW');
+  const winner =
+    game.phase === 'GAME_OVER' && game.winnerId !== null ? game.players[game.winnerId] : null;
+
+  const turnStatusText = (() => {
+    if (game.phase === 'GAME_OVER') {
+      return winner ? `${winner.name} wins with ${formatMoney(winner.cash)}!` : 'All players eliminated.';
+    }
+    if (activePlayer.isCpu) return `${shortPlayerName(activePlayer)} is taking their turn…`;
+    if (game.phase === 'NEED_DRAW') {
+      return `${shortPlayerName(activePlayer)}: Buy or Upgrade pieces first if you want, then tap the Draw Pile card deck.`;
+    }
+    if (game.phase === 'NEED_MOVE') {
+      if (usingCar && selectedPiece) {
+        return `🚗 Car Ride: pick any piece & tap a glowing blue [${game.drawnCard}] square on ANY side (ends turn, no square action).`;
+      }
+      if (playerIsStuck) {
+        return `No legal moves for [${game.drawnCard}] — tap End Turn.`;
+      }
+      return humanPlayer?.hasCar
+        ? `Drew [${game.drawnCard}] — tap a glowing square, or tap Use Car to drive ANY piece anywhere.`
+        : `Drew [${game.drawnCard}] — select a piece & tap a glowing square.`;
+    }
+    if (game.phase === 'POSITIONING_BG') return 'Position Bodyguard — click any square on any side.';
+    if (game.phase === 'ANIMATING') {
+      return flyingAnim?.carMode
+        ? `🚗 Driving to ${flyingAnim.destSide} ${flyingAnim.destCoord}…`
+        : 'Moving piece…';
+    }
+    if (game.phase === 'AWAITING_CHOICE') return 'Make your choice in the popup.';
+    return `${shortPlayerName(activePlayer)} finished move — tap End Turn.`;
+  })();
+
+  const buySide: Side = selectedPiece?.side ?? humanPlayer?.homeSide ?? 'East';
+
+  const upgradeablePieces = myPieces
+    .map((pc) => ({ piece: pc, upg: getUpgradeCost(pc.side, pc.role) }))
+    .filter((item): item is { piece: typeof item.piece; upg: NonNullable<typeof item.upg> } =>
+      Boolean(item.upg),
+    );
+
+  const showAiBanner = Boolean(activePlayer?.isCpu && game.phase !== 'GAME_OVER');
+  const activeDeckEdition = getMysteryDeckEdition(game.mysteryDeckId);
+
+  return (
+    <div className="min-h-screen bg-[#0c0e14] pb-24 text-[#f3f5fa]">
+      {/* Sticky Header */}
+      <header
+        ref={headerRef}
+        className="sticky top-0 z-30 border-b border-[#2f3447] bg-[#161923]/95 px-3 py-2.5 backdrop-blur-sm"
+      >
+        <div className="mx-auto flex max-w-[980px] flex-wrap items-center justify-between gap-2">
+          <h1 className="font-display text-[17px] font-extrabold tracking-tight text-white">
+            Pimps &amp; Hoes
+          </h1>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="rounded-full border border-[#f5b942]/45 bg-[#1f2330] px-2.5 py-1 text-[11px] font-bold tabular-nums text-[#f5b942]">
+              Round {game.round} · Turn {game.turn} · {game.deck.length} Cards Left
+            </span>
+            <button
+              type="button"
+              onClick={() => setSaveSlotsModalTab('save')}
+              title="Choose Slot 1, 2, or 3 and name your save"
+              className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-black uppercase tracking-wide transition-all active:scale-[0.96] ${
+                saveFeedback
+                  ? 'border-emerald-400 bg-emerald-950 text-emerald-300 shadow-[0_0_12px_rgba(52,211,153,0.5)]'
+                  : 'border-[#f5b942] bg-gradient-to-r from-[#2c1a0e] via-[#3d2714] to-[#25150a] text-[#fde047] shadow-[0_0_10px_rgba(245,185,66,0.25)] hover:border-[#fde047] hover:brightness-110'
+              }`}
+            >
+              <span>{saveFeedback ? '✓' : '💾'}</span>
+              <span>{saveFeedback ? 'Saved!' : 'Save Game'}</span>
+            </button>
+            {savedSlotCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setSaveSlotsModalTab('load')}
+                title="Load a saved game from Slot 1, 2, or 3"
+                className="flex items-center gap-1.5 rounded-full border border-sky-400/60 bg-sky-950/70 px-2.5 py-1 text-[11px] font-black uppercase tracking-wide text-sky-200 shadow-[0_0_8px_rgba(56,189,248,0.2)] hover:border-sky-300 hover:bg-sky-900/80 transition-all active:scale-[0.96]"
+              >
+                <span>📂</span>
+                <span>Load ({savedSlotCount})</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowCheckMoneyModal(true)}
+              title="Check cash balances for all players"
+              className="flex items-center gap-1.5 rounded-full border border-emerald-400/70 bg-emerald-950/80 px-3 py-1 text-[11px] font-black uppercase tracking-wide text-emerald-200 shadow-[0_0_10px_rgba(52,211,153,0.3)] hover:border-emerald-300 hover:bg-emerald-900 transition-all active:scale-[0.96]"
+            >
+              <span>💵</span>
+              <span>Check Money</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowTurfRadar(true)}
+              title="View full-city Birds-Eye Radar, territory dominance & piece tracking"
+              className="flex items-center gap-1.5 rounded-full border border-amber-400/80 bg-gradient-to-r from-amber-950/90 to-purple-950/90 px-3 py-1 text-[11px] font-black uppercase tracking-wide text-amber-200 shadow-[0_0_12px_rgba(245,185,66,0.35)] hover:border-amber-300 hover:brightness-110 transition-all active:scale-[0.96]"
+            >
+              <span>🛰️</span>
+              <span>Turf Radar</span>
+            </button>
+            <span className="rounded-full border border-[#e74c3c]/45 bg-[#1f2330] px-2.5 py-1 text-[11px] font-bold tabular-nums text-[#ff8a80]">
+              Debt Limit: -${Math.abs(GAME_CONFIG.DEBT_LIMIT).toLocaleString()} ·{' '}
+              {GAME_CONFIG.MAX_SHOTS}-Shot KO
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowArtPreview(true)}
+              className="rounded-[8px] border border-[#f5b942]/60 bg-[#2a2417] px-2.5 py-1 text-[11px] font-bold text-[#f5b942] hover:bg-[#3a311e]"
+            >
+              Art Preview
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowRulesModal(true)}
+              className="rounded-[8px] border border-[#2f3447] bg-[#1f2330] px-2.5 py-1 text-[11px] font-bold text-[#f3f5fa] hover:border-[#4b5370]"
+            >
+              Rules &amp; Jobs
+            </button>
+            <PWAInstallButton />
+          </div>
+        </div>
+
+        {/* Persistent colorful AI Turn Banner (ONLY player short name — no N/S/E/W!) */}
+        {showAiBanner && activePlayer && (
+          <div
+            className="mx-auto mt-2 flex max-w-[980px] items-center justify-center rounded-xl border-2 px-4 py-2 text-center shadow-lg"
+            style={{
+              borderColor: activePlayer.color,
+              background:
+                'linear-gradient(90deg, rgba(42,26,62,0.96) 0%, rgba(22,35,58,0.96) 50%, rgba(19,43,36,0.96) 100%)',
+            }}
+          >
+            <span
+              className="mr-2 inline-block h-2.5 w-2.5 rounded-full"
+              style={{ backgroundColor: activePlayer.color }}
+            />
+            <span className="font-display text-sm font-extrabold tracking-wide text-white">
+              {shortPlayerName(activePlayer)}&apos;s Turn
+            </span>
+          </div>
+        )}
+      </header>
+
+      <main className="mx-auto max-w-[980px] px-2.5 pt-2.5">
+        {/* Top Setup Bar Card */}
+        <section className="mb-2.5 rounded-[12px] border border-[#2f3447] bg-[#161923] px-3 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {humanPlayer && (
+                <div
+                  className="inline-flex items-center gap-1.5 rounded-[8px] border px-2.5 py-1 text-[12px] font-bold text-white"
+                  style={{
+                    borderColor: CREW_THEME_META[humanPlayer.crewTheme ?? humanPlayer.homeSide].borderHex,
+                    backgroundColor: CREW_THEME_META[humanPlayer.crewTheme ?? humanPlayer.homeSide].bgTint,
+                  }}
+                >
+                  <span
+                    className="inline-block h-2.5 w-2.5 rounded-full"
+                    style={{ backgroundColor: humanPlayer.color }}
+                  />
+                  <span>
+                    {CREW_THEME_META[humanPlayer.crewTheme ?? humanPlayer.homeSide].label} ·{' '}
+                    {humanPlayer.homeSide}
+                  </span>
+                </div>
+              )}
+
+              <label className="flex items-center gap-1.5 text-[12.5px] font-bold text-[#f3f5fa]">
+                <span>AI:</span>
+                <select
+                  value={aiCount}
+                  onChange={(e) => setAiCount(parseInt(e.target.value, 10))}
+                  className="rounded-[8px] border border-[#2f3447] bg-[#1f2330] px-2.5 py-1.5 text-[12.5px] font-semibold text-[#f3f5fa] focus:border-[#f5b942] focus:outline-none"
+                >
+                  <option value={3}>3 AIs (4P)</option>
+                  <option value={2}>2 AIs (3P)</option>
+                  <option value={1}>1 AI (2P)</option>
+                </select>
+              </label>
+
+              <span
+                className="text-[11.5px] font-semibold text-[#98a0b8]"
+                title={activeDeckEdition.tagline}
+              >
+                <span aria-hidden="true" className="mr-1.5 text-[#3a4158]">·</span>
+                <span className="font-bold text-[#f5b942]">Deck #{activeDeckEdition.id}</span>
+                <span className="mx-1" aria-hidden="true">·</span>
+                <span>{activeDeckEdition.name}</span>
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleOpenNewGameDraft}
+              className="rounded-[9px] bg-[#f5b942] px-4 py-2 text-[12.5px] font-extrabold text-[#111] transition-transform hover:bg-[#f7c660] active:scale-[0.97]"
+            >
+              🎲 New Game
+            </button>
+          </div>
+        </section>
+
+        {/* Players Strip (scroll target for ↑ Players & Draw) */}
+        <section
+          id="players-strip"
+          className="mb-2.5 grid scroll-mt-24 grid-cols-2 gap-1.5 sm:grid-cols-4"
+        >
+          {game.players.map((p, idx) => {
+            const isActive = idx === game.turnIndex && game.phase !== 'GAME_OVER';
+            const crew = playerPieces(game, p.id);
+            const jobs = getAllActiveJobsForPlayer(p);
+            const firstJob = jobs[0];
+            return (
+              <div
+                key={p.id}
+                className={`rounded-[10px] border px-2.5 py-2 ${
+                  p.eliminated
+                    ? 'border-[#2f3447] bg-[#161923] opacity-40'
+                    : isActive
+                      ? 'border-[#f5b942] bg-[#161923] shadow-[0_0_0_1px_#f5b942]'
+                      : 'border-[#2f3447] bg-[#161923]'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-1 text-[12px] font-extrabold">
+                  <span className="leading-tight text-white">
+                    <span
+                      aria-hidden="true"
+                      className="mr-1.5 inline-block h-[9px] w-[9px] rounded-full align-middle"
+                      style={{ backgroundColor: p.color }}
+                    />
+                    {p.name}
+                  </span>
+                  <span
+                    className={`shrink-0 text-right font-mono text-[12px] font-extrabold leading-tight tabular-nums ${
+                      p.eliminated
+                        ? 'text-[#98a0b8]'
+                        : p.cash < 0
+                          ? 'text-[#e74c3c]'
+                          : 'text-[#2ecc71]'
+                    }`}
+                  >
+                    {p.eliminated
+                      ? 'OUT'
+                      : p.cash < 0
+                        ? `${formatMoney(p.cash)} / -$${Math.abs(GAME_CONFIG.DEBT_LIMIT)}`
+                        : formatMoney(p.cash)}
+                  </span>
+                </div>
+
+                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[#98a0b8]">
+                  <span>Crew ({crew.length}):</span>
+                  <span className="inline-flex flex-wrap items-center gap-1">
+                    {crew.map((pc) => {
+                      const artTheme = p.crewTheme ?? pc.side;
+                      const art = getPieceArtwork(artTheme, pc.role);
+                      const label = getPieceDisplayName(pc, ROLE_META[pc.role].label);
+                      if (art) {
+                        return (
+                          <img
+                            key={pc.id}
+                            src={art}
+                            alt={label}
+                            title={`${CREW_THEME_META[artTheme].shortLabel} · ${label}`}
+                            className="h-8 w-auto object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.85)]"
+                          />
+                        );
+                      }
+                      return (
+                        <span
+                          key={pc.id}
+                          title={`${pc.side} ${label}`}
+                          className="text-[13px] leading-none"
+                        >
+                          {ROLE_META[pc.role].icon}
+                        </span>
+                      );
+                    })}
+                  </span>
+                  {p.hasCar && (
+                    <span
+                      title={
+                        p.carCustom?.carName?.trim() ||
+                        PIMP_MOBILE_STYLES[p.crewTheme ?? p.homeSide]?.modelName ||
+                        'Pimp Mobile'
+                      }
+                      className="inline-flex items-center"
+                    >
+                      <PimpMobileCar
+                        theme={p.crewTheme ?? p.homeSide}
+                        custom={p.carCustom}
+                        className="h-5 w-auto"
+                      />
+                    </span>
+                  )}
+                  {p.skipNextTurn && (
+                    <span className="font-bold text-[#ff8a80]">Skip Next</span>
+                  )}
+                </div>
+
+                {firstJob && (
+                  <div className="mt-1 truncate text-[10.5px] font-bold text-[#f5b942]">
+                    Jobs ({jobs.length}): {firstJob.side}{' '}
+                    {firstJob.val >= 0 ? `+$${firstJob.val}` : `-$${Math.abs(firstJob.val)}`}/
+                    {firstJob.interval}t
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </section>
+
+        {/* Drawn Coordinate Card & Turn Action Buttons */}
+        <section
+          id="draw-card-panel"
+          className="mb-2.5 rounded-[12px] border border-[#2f3447] bg-[#161923] px-3 py-2.5"
+        >
+          <div
+            className={`mb-1.5 flex items-center justify-between rounded-[10px] border-[1.5px] px-3 py-2 ${
+              game.drawnCard
+                ? 'border-[#f5b942] bg-[#211b10]'
+                : 'border-[#2f3447] bg-[#10131c]'
+            }`}
+          >
+            <span className="text-[12.5px] font-extrabold uppercase tracking-wide text-[#98a0b8]">
+              Drawn Coordinate Card
+            </span>
+            <span className="font-mono text-[26px] font-black leading-none tracking-wider text-[#f5b942]">
+              {game.drawnCard ?? '—'}
+            </span>
+          </div>
+
+          <div ref={cardDeckWrapRef}>
+            <CardDeckStage
+              deckCount={game.deck.length}
+              discardPile={game.discardPile ?? []}
+              canDraw={game.phase === 'NEED_DRAW' && !activePlayer?.isCpu}
+              onDrawCard={handleDrawCard}
+            />
+          </div>
+
+          <div className="mb-2.5 text-[12px] font-semibold text-[#d3d9eb]">{turnStatusText}</div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => canBuyOrUpgrade && setShowBuyModal(true)}
+              disabled={!canBuyOrUpgrade}
+              title={
+                !canBuyOrUpgrade && isHumanTurn
+                  ? 'Strict rule: buy crew, guns, bullets, or cars BEFORE drawing a card'
+                  : undefined
+              }
+              className={`rounded-[12px] border-2 px-4 py-3.5 text-[15px] font-black uppercase tracking-wide transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 sm:text-[16px] ${
+                canBuyOrUpgrade
+                  ? 'border-[#2ecc71]/70 bg-gradient-to-br from-[#193829] to-[#12261d] text-[#4ade80] shadow-[0_6px_18px_rgba(46,204,113,0.22)] hover:brightness-110'
+                  : 'border-[#2f3447] bg-[#1f2330] text-[#f3f5fa]'
+              }`}
+            >
+              💰 Buy
+            </button>
+            <button
+              type="button"
+              onClick={() => canBuyOrUpgrade && setShowUpgradeModal(true)}
+              disabled={!canBuyOrUpgrade}
+              title={
+                !canBuyOrUpgrade && isHumanTurn
+                  ? 'Strict rule: buy or upgrade pieces BEFORE drawing a card'
+                  : undefined
+              }
+              className={`rounded-[12px] border-2 px-4 py-3.5 text-[15px] font-black uppercase tracking-wide transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 sm:text-[16px] ${
+                canBuyOrUpgrade
+                  ? 'border-[#f5b942]/75 bg-gradient-to-br from-[#332712] to-[#21190b] text-[#fde047] shadow-[0_6px_18px_rgba(245,185,66,0.22)] hover:brightness-110'
+                  : 'border-[#2f3447] bg-[#1f2330] text-[#f3f5fa]'
+              }`}
+            >
+              ⬆️ Upgrade Piece
+            </button>
+          </div>
+
+          {(() => {
+            const armedBosses = myPieces.filter(
+              (pc) => (pc.role === 'Pimp' || pc.role === 'Kingpin') && pc.hasGun,
+            );
+            const ownsGun = armedBosses.length > 0;
+            const totalBullets = armedBosses.reduce((sum, pc) => sum + (pc.bullets ?? 0), 0);
+            const sameSideTargetsCount = armedBosses.reduce(
+              (sum, pc) =>
+                sum + getShootableTargetsForPiece(game, humanPlayer?.id ?? 0, pc.id).length,
+              0,
+            );
+            const shootBtnEnabled = Boolean(canBuyOrUpgrade && ownsGun);
+            return (
+              <button
+                type="button"
+                disabled={!shootBtnEnabled}
+                onClick={() => {
+                  if (!shootBtnEnabled) return;
+                  setRidingCarPieceId(null);
+                  setShowShootModal(true);
+                }}
+                title={
+                  !ownsGun
+                    ? 'Buy a Gun for your Pimp or Kingpin in 💰 Buy first'
+                    : !canBuyOrUpgrade
+                      ? 'Strict rule: Shoot Outsider must be clicked BEFORE drawing a card (1 shot ends turn)'
+                      : 'Shoot 1 rival on the same side before drawing (ends turn immediately)'
+                }
+                className={`mt-2.5 flex min-h-[48px] w-full flex-wrap items-center justify-between gap-2 rounded-[12px] border-2 px-4 py-2.5 text-left transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 ${
+                  shootBtnEnabled
+                    ? 'border-[#ef4444]/85 bg-gradient-to-r from-[#4b141a] via-[#361117] to-[#240d11] text-white shadow-[0_6px_18px_rgba(239,68,68,0.25)] hover:brightness-110'
+                    : 'border-[#2f3447] bg-[#181b26] text-[#98a0b8]'
+                }`}
+              >
+                <span className="flex items-center gap-2 text-sm font-black uppercase tracking-wide">
+                  <span>🔫</span>
+                  <span>Shoot Outsider</span>
+                </span>
+                <span className="font-mono text-[11px] font-extrabold text-[#fca5a5]">
+                  {!canBuyOrUpgrade
+                    ? 'Before Draw Only'
+                    : !ownsGun
+                      ? 'Need Gun (in 💰 Buy)'
+                      : `${totalBullets > 0 ? `${totalBullets} Bullet${totalBullets === 1 ? '' : 's'} Ready` : `$${GAME_CONFIG.BULLET_COST} Bullet`} · ${
+                          sameSideTargetsCount > 0
+                            ? `${sameSideTargetsCount} Same-Side Target${sameSideTargetsCount === 1 ? '' : 's'}`
+                            : 'No Same-Side Target'
+                        } · Ends Turn`}
+                </span>
+              </button>
+            );
+          })()}
+
+          {humanPlayer?.hasCar && isHumanTurn && game.phase !== 'GAME_OVER' && (() => {
+            const riderPiece =
+              ridingCarPieceId !== null
+                ? myPieces.find((pc) => pc.id === ridingCarPieceId)
+                : undefined;
+            const takeRideEnabled = Boolean(canBuyOrUpgrade && !carBoarding && myPieces.length > 0);
+            const carLabel =
+              humanPlayer.carCustom?.carName?.trim() ||
+              PIMP_MOBILE_STYLES[humanPlayer.crewTheme ?? humanPlayer.homeSide].modelName;
+            return (
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!takeRideEnabled}
+                  onClick={() => takeRideEnabled && setShowCarRideCharModal(true)}
+                  title={
+                    !takeRideEnabled
+                      ? 'Tap Take a Ride before drawing a card'
+                      : `Pick a character to ride in ${carLabel}`
+                  }
+                  className={`flex min-h-[48px] flex-1 flex-wrap items-center justify-between gap-2 rounded-[12px] border-2 px-4 py-2.5 text-left transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 ${
+                    riderPiece
+                      ? 'border-[#fde047] bg-gradient-to-r from-[#16364d] via-[#1c2f45] to-[#2e2410] text-white shadow-[0_6px_22px_rgba(250,204,21,0.28)] hover:brightness-110'
+                      : takeRideEnabled
+                        ? 'border-[#38bdf8]/85 bg-gradient-to-r from-[#0e324a] via-[#12263b] to-[#1a1830] text-white shadow-[0_6px_18px_rgba(56,189,248,0.24)] hover:brightness-110'
+                        : 'border-[#2f3447] bg-[#181b26] text-[#98a0b8]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 text-sm font-black uppercase tracking-wide">
+                    <span>🚗</span>
+                    <span>
+                      {riderPiece
+                        ? `${getPieceDisplayName(riderPiece, ROLE_META[riderPiece.role].label)} in Whip`
+                        : 'Take a Ride'}
+                    </span>
+                  </span>
+                  <span className="font-mono text-[11px] font-extrabold text-[#7dd3fc]">
+                    {riderPiece
+                      ? 'Draw Your Card to Drive →'
+                      : canBuyOrUpgrade
+                        ? `${carLabel} · Pick Who Rides`
+                        : 'Before Draw Only'}
+                  </span>
+                </button>
+                {riderPiece && canBuyOrUpgrade && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRidingCarPieceId(null);
+                      triggerToast('Stepped back out of the car', 'info');
+                    }}
+                    className="min-h-[48px] rounded-[12px] border border-[#3a4a68] bg-[#181e2c] px-3.5 text-xs font-extrabold text-slate-200 hover:border-[#f5b942] hover:text-white"
+                  >
+                    Step Out
+                  </button>
+                )}
+              </div>
+            );
+          })()}
+
+          {((isHumanTurn &&
+            game.phase === 'NEED_MOVE' &&
+            (myPieces.length > 1 || Boolean(humanPlayer?.hasCar)) &&
+            game.drawnCard) ||
+            humanPlayer?.hasCar) && (
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              {isHumanTurn &&
+                game.phase === 'NEED_MOVE' &&
+                (myPieces.length > 1 || Boolean(humanPlayer?.hasCar)) &&
+                game.drawnCard && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPiecePicker(true)}
+                    className="rounded-[9px] border border-[#f5b942]/70 bg-[#2a2417] px-3.5 py-2 text-[12.5px] font-extrabold text-[#fde047] transition-transform hover:bg-[#3a311e] active:scale-[0.97]"
+                  >
+                    {humanPlayer?.hasCar && myPieces.length === 1
+                      ? '🚗 Drive / Move Piece'
+                      : `Pick Piece (${myPieces.length})`}
+                  </button>
+                )}
+              {humanPlayer?.hasCar && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!canUseCar) return;
+                    setUsingCar((prev) => {
+                      const next = !prev;
+                      if (next && selectedPiece && getCarDestinations(game, selectedPiece).length === 0) {
+                        const firstWithCarMove = myPieces.find(
+                          (pc) => getCarDestinations(game, pc).length > 0,
+                        );
+                        if (firstWithCarMove) {
+                          setGame((g) => ({ ...g, selectedPieceId: firstWithCarMove.id }));
+                        }
+                      }
+                      return next;
+                    });
+                  }}
+                  disabled={!canUseCar}
+                  title={
+                    canUseCar
+                      ? `Drive any piece to [${game.drawnCard}] on any side (ends turn)`
+                      : 'Draw a coordinate card first to use your car'
+                  }
+                  className={`rounded-[9px] border px-3.5 py-2 text-[12.5px] font-extrabold transition-transform active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 ${
+                    usingCar
+                      ? 'border-[#7dd3fc] bg-[#38bdf8] text-[#091522] shadow-[0_0_12px_rgba(56,189,248,0.45)]'
+                      : 'border-[#38bdf8]/70 bg-[#132c3d] text-[#7dd3fc] hover:bg-[#193b52]'
+                  }`}
+                >
+                  {usingCar ? 'Cancel Car Ride' : '🚗 Use Car'}
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* Active Pieces Selector (scroll target after human draws card) */}
+        <section
+          id="your-pieces"
+          className="mb-2.5 scroll-mt-24 rounded-[12px] border border-[#2f3447] bg-[#161923] px-3 py-2.5"
+        >
+          <h2 className="mb-2 text-[12.5px] font-extrabold text-[#f5b942]">
+            Your Active Pieces (Tap to Select &amp; Jump to Quadrant)
+          </h2>
+          {myPieces.length === 0 ? (
+            <div className="text-[12px] text-[#98a0b8]">No active pieces remaining.</div>
+          ) : (
+            <div className="space-y-1.5">
+              {myPieces.map((pc) => {
+                const meta = ROLE_META[pc.role];
+                const isSel = selectedPiece?.id === pc.id;
+                const jobsHere = (humanPlayer?.sideJobs[pc.side] ?? []).filter(
+                  (j) => j.pieceId === pc.id,
+                ).length;
+                const artTheme = humanPlayer?.crewTheme ?? pc.side;
+                const art = getPieceArtwork(artTheme, pc.role);
+                const displayName = getPieceDisplayName(pc, meta.label);
+                return (
+                  <div
+                    key={pc.id}
+                    className={`flex w-full flex-wrap items-center justify-between gap-2 rounded-[9px] border px-2.5 py-2 text-left text-[12px] transition-colors ${
+                      isSel
+                        ? 'border-[#f5b942] bg-[#2a2417]'
+                        : 'border-[#2f3447] bg-[#1f2330] hover:border-[#4b5370]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGame((prev) => ({ ...prev, selectedPieceId: pc.id }));
+                        scrollToQuadrant(pc.side);
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left font-extrabold text-white focus:outline-none"
+                    >
+                      {art ? (
+                        <img
+                          src={art}
+                          alt={displayName}
+                          className="h-11 w-auto shrink-0 object-contain drop-shadow-[0_3px_5px_rgba(0,0,0,0.85)]"
+                        />
+                      ) : (
+                        <span aria-hidden="true" className="text-[16px] leading-none">
+                          {meta.icon}
+                        </span>
+                      )}
+                      <span className="truncate">{displayName}</span>
+                      {pc.customName?.trim() && (
+                        <span className="rounded bg-black/35 px-1.5 py-0.5 text-[10px] font-bold text-[#fde047]">
+                          {meta.short}
+                        </span>
+                      )}
+                      <span className="text-[#98a0b8]">·</span>
+                      <span className="font-mono text-[#d3d9eb]">
+                        {pc.side} {pc.coord}
+                      </span>
+                    </button>
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      {pc.hasGun && (
+                        <span className="rounded-[5px] border border-[#f5b942]/50 bg-[#2a2211] px-1.5 py-0.5 font-mono text-[10px] font-black text-[#fde047]">
+                          🔫 Armed
+                          {(pc.bullets ?? 0) > 0
+                            ? ` · ${pc.bullets} Bullet${pc.bullets === 1 ? '' : 's'}`
+                            : ''}
+                        </span>
+                      )}
+                      <span className="rounded-[5px] bg-[#2f354b] px-2 py-0.5 font-mono text-[10.5px] font-bold tabular-nums text-[#f3f5fa]">
+                        Shots: {pc.shots}/{GAME_CONFIG.MAX_SHOTS}
+                      </span>
+                      {jobsHere > 0 && (
+                        <span className="rounded-[5px] border border-[#f5b942]/45 bg-[#f5b942]/15 px-2 py-0.5 font-mono text-[10.5px] font-bold tabular-nums text-[#f5b942]">
+                          {pc.side} Jobs: {jobsHere}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setCharCustomizer({ mode: 'edit', piece: pc })}
+                        title="Rename this character"
+                        className="rounded-[7px] border border-[#f5b942]/65 bg-[#2a2212] px-2.5 py-1 text-[10.5px] font-black text-[#fde047] hover:bg-[#3a2f18] active:scale-95"
+                      >
+                        ✏️ Name
+                      </button>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Legend + Position BG Banner + 4 Board Quadrants */}
+        <section className="mb-2.5 rounded-[12px] border border-[#2f3447] bg-[#161923] p-2.5">
+          <div className="mb-2.5 flex flex-wrap gap-1.5 border-b border-[#2f3447] pb-2">
+            {(
+              [
+                ['Pimp', 'Pimp'],
+                ['Kingpin', 'Kingpin'],
+                ['HIT', 'H.I.T'],
+                ['Hoe', 'Hoe'],
+                ['BB', 'Bottom Bitch'],
+                ['BG', 'Bodyguard'],
+              ] as const
+            ).map(([role, label]) => (
+              <span
+                key={role}
+                className="inline-flex items-center gap-1 rounded-[6px] border border-[#2f3447] bg-[#1f2330] px-2 py-0.5 text-[11px] font-semibold text-[#f3f5fa]"
+              >
+                <span aria-hidden="true">{ROLE_META[role].icon}</span>
+                <span>{label}</span>
+              </span>
+            ))}
+          </div>
+
+          {game.phase === 'POSITIONING_BG' && game.positioningBg && (
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#38bdf8] bg-[#132535] px-3 py-2 text-[12px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-[#7dd3fc]">
+                  Position Bodyguard: tap any square on any side to move your BG from{' '}
+                  {game.positioningBg.side}.
+                </span>
+                {game.positioningBg.bgIds.length > 1 && (
+                  <div className="flex items-center gap-1">
+                    {game.positioningBg.bgIds.map((id) => {
+                      const bg = game.pieces.find((pc) => pc.id === id);
+                      if (!bg) return null;
+                      const isSel = game.positioningBg?.selectedBgId === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() =>
+                            setGame((prev) =>
+                              prev.positioningBg
+                                ? {
+                                    ...prev,
+                                    positioningBg: {
+                                      ...prev.positioningBg,
+                                      selectedBgId: id,
+                                    },
+                                  }
+                                : prev,
+                            )
+                          }
+                          className={`rounded px-2 py-0.5 font-mono text-[11px] font-bold ${
+                            isSel ? 'bg-[#38bdf8] text-[#0c0e14]' : 'bg-[#1f2330] text-white'
+                          }`}
+                        >
+                          {bg.side} {bg.coord}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setGame((prev) => {
+                    const d = cloneState(prev);
+                    d.positioningBg = null;
+                    enterPostMoveOrAdvance(d, d.players[activePlayer.id]);
+                    return d;
+                  })
+                }
+                className="rounded-[7px] border border-[#2f3447] bg-[#1f2330] px-2.5 py-1 text-[11px] font-bold text-white"
+              >
+                Skip
+              </button>
+            </div>
+          )}
+
+          <div
+            ref={boardViewportRef}
+            className={`relative overflow-hidden rounded-xl ${boardShakeKey !== null ? 'board-shot-shake' : ''}`}
+          >
+            <div
+              ref={boardStageRef}
+              className="relative"
+              style={{
+                transformOrigin: '0 0',
+                transform: `translate3d(${boardCamera.tx}px, ${boardCamera.ty}px, 0) scale3d(${boardCamera.scale}, ${boardCamera.scale}, 1)`,
+                transition: `transform ${boardCamera.transitionMs}ms cubic-bezier(0.25, 0.85, 0.35, 1)`,
+                willChange: 'transform',
+              }}
+            >
+              <BoardQuadrants
+                state={game}
+                selectedPiece={selectedPiece}
+                legalDests={legalDests}
+                isPositioningBg={game.phase === 'POSITIONING_BG'}
+                hiddenPieceId={
+                  flyingAnim?.pieceId ??
+                  carBoarding?.pieceId ??
+                  bossConfrontation?.data.bossPieceId ??
+                  null
+                }
+                hiddenPieceIds={
+                  shootout
+                    ? [shootout.data.shooterPieceId, shootout.data.targetPieceId]
+                    : null
+                }
+                cryingPieceId={cryingPieceId}
+                punchedPieceId={punchedPieceId}
+                ridingCarPieceId={ridingCarPieceId}
+                onCellClick={handleCellClick}
+                registerCellRef={registerCellRef}
+              />
+              {flyingAnim && <FlyingPiece anim={flyingAnim} />}
+              {carBoarding && (
+                <CarBoardingOverlay
+                  data={carBoarding}
+                  onComplete={handleCarBoardingComplete}
+                />
+              )}
+              {shootout && (
+                <ShootoutOverlay
+                  data={shootout.data}
+                  onShotImpact={() => {
+                    setBoardShakeKey((k) => (k ?? 0) + 1);
+                    window.setTimeout(() => setBoardShakeKey(null), 420);
+                  }}
+                  onComplete={() => {
+                    const finish = shootout.onFinish;
+                    setShootout(null);
+                    setBoardCamera({ tx: 0, ty: 0, scale: 1, transitionMs: 420 });
+                    finish();
+                  }}
+                />
+              )}
+              {bossConfrontation && (
+                <BossConfrontation
+                  data={bossConfrontation.data}
+                  onWalkToStart={() => {
+                    if (bossConfrontation.camFollow) {
+                      setBoardCamera(bossConfrontation.camFollow);
+                    }
+                  }}
+                  onSlapImpact={() => {
+                    if (bossConfrontation.data.actionType === 'punch') {
+                      setPunchedPieceId(bossConfrontation.data.victimPieceId);
+                    } else {
+                      setCryingPieceId(bossConfrontation.data.victimPieceId);
+                    }
+                  }}
+                  onWalkBackStart={() => {
+                    setBoardCamera({ tx: 0, ty: 0, scale: 1, transitionMs: 1100 });
+                  }}
+                  onComplete={() => {
+                    const after = bossConfrontation.after;
+                    setBossConfrontation(null);
+                    setCryingPieceId(null);
+                    setPunchedPieceId(null);
+                    setBoardCamera({ tx: 0, ty: 0, scale: 1, transitionMs: 420 });
+                    after();
+                  }}
+                />
+              )}
+            </div>
+          </div>
+        </section>
+      </main>
+
+      {/* Floating Bottom Bar: ↑ Players & Draw always visible; End Turn only during human turns */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-3 z-30 mx-auto flex max-w-[980px] items-center justify-between px-3">
+        <button
+          type="button"
+          onClick={scrollToPlayersAndDraw}
+          className="pointer-events-auto rounded-[10px] border border-[#2f3447] bg-[#161923]/95 px-3.5 py-2.5 text-[12.5px] font-extrabold text-[#f3f5fa] shadow-xl backdrop-blur-sm hover:border-[#4b5370]"
+        >
+          ↑ Players &amp; Draw
+        </button>
+
+        {isHumanTurn && (
+          <button
+            type="button"
+            onClick={handleEndTurn}
+            disabled={!canEndTurn}
+            className="pointer-events-auto rounded-[10px] bg-[#e74c3c] px-4 py-2.5 text-[12.5px] font-extrabold text-white shadow-xl transition-transform hover:bg-[#ef5d4f] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            End Turn
+          </button>
+        )}
+      </div>
+
+      {/* AI Auto Card Flash — big, bold, shiny, zero buttons */}
+      {aiDrawPrompt && (
+        <div
+          className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="status"
+          aria-live="assertive"
+        >
+          <div
+            className="ai-card-flash flex min-w-[230px] max-w-[92vw] flex-col items-center justify-center rounded-[20px] border-2 bg-[#141826]/95 px-8 py-7 text-center shadow-[0_24px_60px_rgba(0,0,0,0.8),0_0_32px_rgba(245,185,66,0.28)]"
+            style={{ borderColor: aiDrawPrompt.color }}
+          >
+            <div className="shiny-card-text font-display text-4xl font-black tracking-tight sm:text-5xl">
+              {aiDrawPrompt.name} got {aiDrawPrompt.card}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bold Shiny Outcome Flash — Green for Gains, Red for Losses, Gold for Neutral */}
+      {resultPopup && (() => {
+        const isGain = resultPopup.tone === 'gain';
+        const isBad = resultPopup.tone === 'loss' || resultPopup.tone === 'alert';
+        const textCls = isGain
+          ? 'shiny-green-text'
+          : isBad
+            ? 'shiny-red-text'
+            : 'shiny-card-text';
+        const borderHex = isGain ? '#22c55e' : isBad ? '#ef4444' : '#f5b942';
+        const glowRgba = isGain
+          ? 'rgba(34,197,94,0.34)'
+          : isBad
+            ? 'rgba(239,68,68,0.38)'
+            : 'rgba(245,185,66,0.28)';
+
+        if (resultPopup.autoFlash) {
+          return (
+            <div
+              className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
+              role="status"
+              aria-live="assertive"
+            >
+              <div
+                className="ai-result-flash flex min-w-[250px] max-w-[92vw] flex-col items-center justify-center rounded-[22px] border-2 bg-[#111521]/95 px-7 py-6 text-center"
+                style={{
+                  borderColor: borderHex,
+                  boxShadow: `0 24px 60px rgba(0,0,0,0.85), 0 0 38px ${glowRgba}`,
+                }}
+              >
+                <div className={`${textCls} font-display text-3xl font-black leading-tight tracking-tight sm:text-4xl`}>
+                  {resultPopup.headline}
+                </div>
+                {resultPopup.subtext && (
+                  <div className="mt-2 font-mono text-xs font-extrabold text-[#d3d9eb]">
+                    {resultPopup.subtext}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div
+              className="celebrate-card flex w-full max-w-[380px] flex-col items-center rounded-[22px] border-2 bg-[#121622]/96 px-6 py-6 text-center"
+              style={{
+                borderColor: borderHex,
+                boxShadow: `0 24px 60px rgba(0,0,0,0.85), 0 0 34px ${glowRgba}`,
+              }}
+            >
+              <div className={`${textCls} font-display text-3xl font-black leading-tight tracking-tight sm:text-4xl`}>
+                {resultPopup.headline}
+              </div>
+              {resultPopup.subtext && (
+                <div className="mt-2 font-mono text-xs font-extrabold text-[#d3d9eb]">
+                  {resultPopup.subtext}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={resultPopup.onDone}
+                className="mt-5 w-full rounded-xl px-5 py-2.5 text-sm font-black uppercase tracking-wide text-[#111] transition-transform hover:brightness-110 active:scale-[0.98]"
+                style={{ backgroundColor: borderHex }}
+              >
+                {resultPopup.buttonLabel ?? 'Continue'}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 4-Card Mystery Fate Picker (Human move landing reveal) */}
+      {game.pendingMystery &&
+        game.phase === 'AWAITING_CHOICE' &&
+        !bossConfrontation &&
+        !celebration &&
+        !resultPopup &&
+        !game.modal &&
+        (() => {
+          const pm = game.pendingMystery;
+          const owner = game.players[pm.playerId];
+          const movedPiece = game.pieces.find((pc) => pc.id === pm.pieceId);
+          if (!owner) return null;
+          return (
+            <MysteryCardsModal
+              mystery={pm}
+              player={owner}
+              piece={movedPiece}
+              onConfirm={(chosenOutcome) => {
+                setGame((curr) => {
+                  if (!curr.pendingMystery) return curr;
+                  const d = cloneState(curr);
+                  const activePm = d.pendingMystery!;
+                  d.pendingMystery = null;
+                  const followup = resolveOutcomeOnSquare(
+                    d,
+                    activePm.playerId,
+                    activePm.pieceId,
+                    activePm.side,
+                    activePm.coord,
+                    chosenOutcome,
+                    { silentSfx: true },
+                  );
+                  applyFollowupToState(d, followup, false, activePm.playerId, {
+                    pieceId: activePm.pieceId,
+                    side: activePm.side,
+                    coord: activePm.coord,
+                    roleLabel: activePm.roleLabel,
+                    role: activePm.role,
+                    cashBefore: activePm.cashBefore,
+                    outcome: chosenOutcome,
+                    fromMysteryReveal: true,
+                  });
+                  return d;
+                });
+              }}
+            />
+          );
+        })()}
+
+      {/* Interactive Choice Modals (Cab, Shoot, Rob, Kidnap, Persuade) */}
+      {game.modal && game.phase === 'AWAITING_CHOICE' && !aiDrawPrompt && !resultPopup && !game.pendingMystery && (
+        <ModalDialog
+          title={game.modal.title}
+          description={game.modal.description}
+          actions={game.modal.actions}
+        />
+      )}
+
+      {/* Colorful Balloons & Fireworks Celebration Popup */}
+      {celebration && (
+        <CelebrationModal
+          title={celebration.title}
+          items={celebration.items}
+          accentColor={celebration.accentColor}
+          subtitle={celebration.subtitle}
+          buttonLabel={celebration.buttonLabel}
+          variant={celebration.variant}
+          autoCloseMs={celebration.autoCloseMs}
+          onContinue={celebration.onDone}
+        />
+      )}
+
+      {/* Every-4th-Turn Periodic Job Payday Celebration */}
+      {!celebration &&
+        !showNewGameDraft &&
+        !resultPopup &&
+        !bossConfrontation &&
+        game.pendingJobPayouts &&
+        game.pendingJobPayouts.length > 0 &&
+        (() => {
+          const payouts = game.pendingJobPayouts;
+          const totalPaid = payouts.reduce((sum, ev) => sum + ev.amount, 0);
+          const first = payouts[0];
+          const isCpuPayout = first.isCpu;
+          const finalCash = payouts[payouts.length - 1].newCash;
+          return (
+            <CelebrationModal
+              variant="job"
+              title={isCpuPayout ? `PAYDAY! ${first.playerName} Got Paid!` : 'PAYDAY! You Got Paid!'}
+              subtitle="🎈 Every 4 Turns — Periodic Job Cash In! 🎈"
+              items={[
+                ...payouts.map(
+                  (ev) =>
+                    `${ROLE_META[ev.role].icon} ${ev.playerName} · ${ev.pieceName} (${ev.side}): ${ev.jobLabel} → +$${ev.amount.toLocaleString()}!`,
+                ),
+                `💵 Total Paid: +$${totalPaid.toLocaleString()} · New Cash: ${formatMoney(finalCash)}`,
+              ]}
+              accentColor="#4ade80"
+              buttonLabel={isCpuPayout ? 'Awesome!' : 'Awesome! Keep Playing'}
+              autoCloseMs={isCpuPayout ? 3800 : undefined}
+              onContinue={() => {
+                setGame((prev) =>
+                  prev.pendingJobPayouts ? { ...prev, pendingJobPayouts: null } : prev,
+                );
+              }}
+            />
+          );
+        })()}
+
+      {showBuyModal && canBuyOrUpgrade && humanPlayer && (
+        <BuyShopModal
+          game={game}
+          player={humanPlayer}
+          buySide={buySide}
+          selectedCoord={selectedPiece?.coord}
+          pieces={myPieces}
+          onBuyPiece={(role) => {
+            const cost = getBuyCost(buySide, role);
+            if (humanPlayer.cash < cost || gameRef.current.phase !== 'NEED_DRAW') return;
+            setShowBuyModal(false);
+            setCharCustomizer({ mode: 'buy', role, side: buySide, cost });
+          }}
+          onCustomizeOwnedPiece={(piece) => {
+            setShowBuyModal(false);
+            setCharCustomizer({ mode: 'edit', piece });
+          }}
+          onBuyGun={(pieceId) => {
+            if (gameRef.current.phase !== 'NEED_DRAW') return;
+            setGame((prev) => {
+              if (prev.phase !== 'NEED_DRAW') return prev;
+              const next = cloneState(prev);
+              buyGunForPiece(next, humanPlayer.id, pieceId);
+              return next;
+            });
+          }}
+          onBuyBullet={(pieceId) => {
+            if (gameRef.current.phase !== 'NEED_DRAW') return;
+            setGame((prev) => {
+              if (prev.phase !== 'NEED_DRAW') return prev;
+              const next = cloneState(prev);
+              buyBulletForPiece(next, humanPlayer.id, pieceId);
+              return next;
+            });
+          }}
+          onOpenShootOutsider={() => {
+            setShowBuyModal(false);
+            setShowShootModal(true);
+          }}
+          onBuyCar={() => {
+            if (
+              humanPlayer.hasCar ||
+              humanPlayer.cash < GAME_CONFIG.CAR_BUY_COST ||
+              gameRef.current.phase !== 'NEED_DRAW'
+            ) {
+              return;
+            }
+            setShowBuyModal(false);
+            setCarCustomizerMode('buy');
+          }}
+          onCustomizeCar={() => {
+            if (!humanPlayer.hasCar) return;
+            setShowBuyModal(false);
+            setCarCustomizerMode('edit');
+          }}
+          onClose={() => setShowBuyModal(false)}
+        />
+      )}
+
+      {showShootModal && canBuyOrUpgrade && humanPlayer && (
+        <ShootOutsiderModal
+          game={game}
+          player={humanPlayer}
+          onShootTarget={(shooterPieceId, targetPieceId) => {
+            if (gameRef.current.phase !== 'NEED_DRAW') return;
+            setShowShootModal(false);
+            const snap = gameRef.current;
+            const shooter = snap.pieces.find((pc) => pc.id === shooterPieceId);
+            const target = snap.pieces.find((pc) => pc.id === targetPieceId);
+            if (!shooter || !target) return;
+            setGame((prev) => ({ ...prev, phase: 'AWAITING_CHOICE' }));
+            scrollToQuadrant(shooter.side, 480, () => {
+              launchShootout(snap, shooter, target, () => {
+                setGame((prev) => {
+                  const next = cloneState(prev);
+                  next.phase = 'NEED_DRAW';
+                  buyBulletAndShootTarget(next, humanPlayer.id, shooterPieceId, targetPieceId, {
+                    silentSfx: true,
+                  });
+                  return next;
+                });
+              });
+            });
+          }}
+          onOpenBuyShop={() => {
+            setShowShootModal(false);
+            setShowBuyModal(true);
+          }}
+          onClose={() => setShowShootModal(false)}
+        />
+      )}
+
+      {charCustomizer && humanPlayer && (
+        <CharacterCustomizerModal
+          mode={charCustomizer.mode}
+          crewTheme={humanPlayer.crewTheme ?? humanPlayer.homeSide}
+          role={charCustomizer.mode === 'buy' ? charCustomizer.role : charCustomizer.piece.role}
+          side={charCustomizer.mode === 'buy' ? charCustomizer.side : charCustomizer.piece.side}
+          cost={charCustomizer.mode === 'buy' ? charCustomizer.cost : undefined}
+          initialName={charCustomizer.mode === 'edit' ? charCustomizer.piece.customName ?? '' : ''}
+          existingCrewNames={myPieces
+            .map((pc) => pc.customName)
+            .filter((n): n is string => Boolean(n?.trim()))}
+          onCancel={() => setCharCustomizer(null)}
+          onConfirm={({ customName }) => {
+            if (charCustomizer.mode === 'buy') {
+              const { role, side, cost } = charCustomizer;
+              if (gameRef.current.phase !== 'NEED_DRAW') {
+                setCharCustomizer(null);
+                return;
+              }
+              setGame((prev) => {
+                if (prev.phase !== 'NEED_DRAW') return prev;
+                const next = cloneState(prev);
+                buyPieceForPlayer(next, humanPlayer.id, side, role, selectedPiece?.coord, {
+                  customName,
+                });
+                return next;
+              });
+              setCharCustomizer(null);
+              const label = customName ? `${customName} (${ROLE_META[role].label})` : ROLE_META[role].label;
+              setCelebration({
+                title: 'New Crew Hired!',
+                items: [`You bought ${label} on ${side} Side for $${cost.toLocaleString()}!`],
+                accentColor: '#2ecc71',
+                onDone: () => setCelebration(null),
+              });
+            } else {
+              const targetPiece = charCustomizer.piece;
+              setGame((prev) => {
+                const next = cloneState(prev);
+                updatePieceLookForPlayer(next, humanPlayer.id, targetPiece.id, {
+                  customName,
+                });
+                return next;
+              });
+              setCharCustomizer(null);
+              triggerToast(
+                `Named ${ROLE_META[targetPiece.role].label}: ${customName || ROLE_META[targetPiece.role].label}!`,
+              );
+            }
+          }}
+        />
+      )}
+
+      {carCustomizerMode && humanPlayer && (
+        <CarCustomizerModal
+          mode={carCustomizerMode}
+          crewTheme={humanPlayer.crewTheme ?? humanPlayer.homeSide}
+          initialCustom={humanPlayer.carCustom}
+          onCancel={() => setCarCustomizerMode(null)}
+          onConfirm={(carCustom: CarCustomization) => {
+            const baseStyle = PIMP_MOBILE_STYLES[humanPlayer.crewTheme ?? humanPlayer.homeSide];
+            const carLabel = carCustom.carName?.trim() || baseStyle.modelName;
+            if (carCustomizerMode === 'buy') {
+              if (
+                humanPlayer.hasCar ||
+                humanPlayer.cash < GAME_CONFIG.CAR_BUY_COST ||
+                gameRef.current.phase !== 'NEED_DRAW'
+              ) {
+                setCarCustomizerMode(null);
+                return;
+              }
+              setGame((prev) => {
+                if (prev.phase !== 'NEED_DRAW') return prev;
+                const next = cloneState(prev);
+                buyCarForPlayer(next, humanPlayer.id, carCustom);
+                return next;
+              });
+              setCarCustomizerMode(null);
+              setCelebration({
+                title: `${carLabel} Unlocked!`,
+                items: [
+                  `Paid $${GAME_CONFIG.CAR_BUY_COST.toLocaleString()} cash!`,
+                  'After you draw a card, pick any piece in the popup to drive straight there on any side.',
+                ],
+                accentColor: '#38bdf8',
+                onDone: () => setCelebration(null),
+              });
+            } else {
+              setGame((prev) => {
+                const next = cloneState(prev);
+                updateCarCustomForPlayer(next, humanPlayer.id, carCustom);
+                return next;
+              });
+              setCarCustomizerMode(null);
+              triggerToast(`Saved custom look for ${carLabel}!`);
+            }
+          }}
+        />
+      )}
+
+      {showUpgradeModal && canBuyOrUpgrade && humanPlayer && (
+        <UpgradePieceModal
+          player={humanPlayer}
+          upgradeablePieces={upgradeablePieces}
+          onUpgradePiece={(piece, upg, hadLove, clearedJobCount) => {
+            if (humanPlayer.cash < upg.cost || gameRef.current.phase !== 'NEED_DRAW') return;
+            const oldLabel = getPieceDisplayName(piece, ROLE_META[piece.role].label);
+            const newLabel = ROLE_META[upg.nextRole].label;
+            setGame((prev) => {
+              if (prev.phase !== 'NEED_DRAW') return prev;
+              const next = cloneState(prev);
+              upgradePieceForPlayer(next, humanPlayer.id, piece.id);
+              return next;
+            });
+            setShowUpgradeModal(false);
+            setCelebration({
+              title: 'Crew Upgraded!',
+              items: [
+                `You upgraded ${oldLabel} → ${newLabel} (${piece.side} ${piece.coord}) for $${upg.cost.toLocaleString()}!`,
+                ...(hadLove
+                  ? [`💔→💃 ${oldLabel} is no longer in love (-$100/4 turns loss cleared)!`]
+                  : []),
+                ...(clearedJobCount > 0
+                  ? [
+                      `💼 ${oldLabel} lost ${clearedJobCount} job${clearedJobCount > 1 ? 's' : ''} after stepping up to ${newLabel}.`,
+                    ]
+                  : []),
+              ],
+              accentColor: '#f5b942',
+              onDone: () => setCelebration(null),
+            });
+          }}
+          onClose={() => setShowUpgradeModal(false)}
+        />
+      )}
+
+      {showRulesModal && (
+        <ModalDialog
+          title="Rules & Active Jobs"
+          onClose={() => setShowRulesModal(false)}
+          actions={[{ label: 'Close', variant: 'primary', onClick: () => setShowRulesModal(false) }]}
+        >
+          <div className="space-y-3 text-xs leading-relaxed text-[#d3d9eb]">
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={toggleMute}
+                className="inline-flex items-center gap-1.5 rounded-[8px] border border-[#2f3447] bg-[#1f2330] px-3 py-1.5 text-xs font-bold text-white hover:border-[#f5b942]"
+              >
+                {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                <span>{muted ? 'Unmute SFX' : 'Mute SFX'}</span>
+              </button>
+            </div>
+
+            <ul className="space-y-1.5">
+              <li>
+                <strong className="text-white">Turn Flow &amp; 4 Mystery Cards:</strong> You{' '}
+                <strong className="text-[#f5b942]">
+                  must Buy (Crew, Guns, Bullets, Car) or Upgrade pieces BEFORE drawing a card
+                </strong>{' '}
+                (buying and upgrading lock once you draw). Next, draw a card and move one piece to
+                that square <strong className="text-white">on its own side</strong> (max 2 pieces
+                per square). Every square holds <strong className="text-[#f5b942]">4 shuffled mystery cards</strong>{' '}
+                tailored to your character&apos;s role and district — pick 1 card to reveal your
+                street fate! (Bottom Bitches rarely miss, Kingpins &amp; Pimps play big stakes, and
+                H.I.T.s carry higher rookie risk.) Each <strong className="text-white">New Game</strong>{' '}
+                locks in 1 of <strong className="text-[#f5b942]">10 rotating Mystery Deck editions</strong>{' '}
+                for the entire match (currently <strong className="text-white">Deck #{activeDeckEdition.id}: {activeDeckEdition.name}</strong>).
+              </li>
+              <li>
+                <strong className="text-white">Guns &amp; $700 Bullets (Same Side Only):</strong> A{' '}
+                <strong className="text-[#f5b942]">Pimp or Kingpin</strong> can buy a gun before
+                drawing: North ${GUN_COST.North.toLocaleString()}, South $
+                {GUN_COST.South.toLocaleString()}, West ${GUN_COST.West.toLocaleString()}, East $
+                {GUN_COST.East.toLocaleString()}, plus{' '}
+                <strong className="text-[#ff8a80]">${GAME_CONFIG.BULLET_COST} bullets</strong>. When
+                you own a gun, tap <strong className="text-white">🔫 Shoot Outsider</strong>{' '}
+                <strong className="text-[#f5b942]">BEFORE drawing a card</strong> to shoot 1 rival
+                Bottom Bitch, Pimp, Kingpin, or Bodyguard{' '}
+                <strong className="text-white">on the exact same side</strong> (never across sides).
+                You only shoot <strong className="text-white">1 time</strong> and your turn ends
+                immediately — no card draw!
+              </li>
+              <li>
+                <strong className="text-white">Custom Pimp Mobile ($10,000):</strong> Anyone can
+                buy their custom car in <strong className="text-[#f5b942]">Buy</strong> before
+                drawing for <strong className="text-[#7dd3fc]">$10,000</strong>. Once you own a car,
+                after flipping any card you can pick any piece in the popup and drive straight to
+                that card on <strong className="text-white">any side of the board</strong> (turn
+                ends immediately, no square action).
+              </li>
+              <li>
+                <strong className="text-white">Cab Spots:</strong> Optional! Stay on your side for{' '}
+                <strong className="text-emerald-300">free ($0)</strong>, taxi to a neighboring side
+                (<strong className="text-[#f5b942]">$10</strong>), or taxi to the opposite side (
+                <strong className="text-[#f5b942]">$20</strong>). Taking a taxi puts you on the same
+                coordinate on the new side, <strong className="text-[#ff8a80]">forfeits</strong> any
+                job that piece had on the old side, and ends your turn immediately.
+              </li>
+              <li>
+                <strong className="text-white">Same-Side Specials:</strong> Shoot Outsider (needs
+                BG on side; hits BG/Kingpin/Pimp/BB), Rob Outsider ($500 from rival on side), Kidnap
+                Outsider (removes rival piece on side), Position Bodyguard (move BG on side anywhere
+                on any side), Persuade Hoe (Kingpin converts rival HIT/Hoe/BB on side).
+              </li>
+              <li>
+                <strong className="text-white">Dice Roll &amp; Draft:</strong> Hit{' '}
+                <strong className="text-[#f5b942]">New Game</strong> to roll dice for turn order.
+                In order from highest roll to lowest, each player drafts any of the 8 available
+                Pimp crews (Red, Yellow, Orange, Black, Purple, Green, or the all-female Pink &amp;
+                Blue Queens), chooses any open side of town, and places their starting Pimp on
+                that side.
+              </li>
+              <li>
+                <strong className="text-white">Start &amp; Elimination:</strong> Every player starts
+                with <strong className="text-white">1 Pimp</strong>. Lose{' '}
+                <strong className="text-white">all</strong> of your Pimps &amp; Kingpins (
+                {GAME_CONFIG.MAX_SHOTS} shots or kidnapped) or hit{' '}
+                {formatMoney(GAME_CONFIG.DEBT_LIMIT)} debt and you&apos;re out—all remaining pieces
+                come off the board.
+              </li>
+              <li>
+                <strong className="text-white">Install on Phone:</strong> Tap{' '}
+                <strong className="text-[#f5b942]">Install App</strong> in the top bar (or use
+                Chrome&apos;s ⋮ → <em>Add to Home screen</em> / Safari&apos;s <em>Share → Add to Home Screen</em>
+                ) to play full-screen and offline.
+              </li>
+            </ul>
+
+            <div className="border-t border-[#2f3447] pt-2">
+              <div className="mb-1.5 font-extrabold text-[#f5b942]">Active Jobs</div>
+              {game.players.every((p) => getAllActiveJobsForPlayer(p).length === 0) ? (
+                <div className="text-[#98a0b8]">No active periodic jobs yet.</div>
+              ) : (
+                <div className="space-y-1">
+                  {game.players.flatMap((p) =>
+                    getAllActiveJobsForPlayer(p).map((job) => (
+                      <div key={`${p.id}-${job.id}`} className="font-mono text-[11px]">
+                        <span style={{ color: p.color }} className="font-bold">
+                          {p.name}
+                        </span>{' '}
+                        · {job.side} · {job.label} (in {job.counter}t)
+                      </div>
+                    )),
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </ModalDialog>
+      )}
+
+      {game.phase === 'GAME_OVER' && !shootout && !saveSlotsModalTab && !showNewGameDraft && (
+        <GameOverModal
+          game={game}
+          savedSlotCount={savedSlotCount}
+          onNewGame={handleOpenNewGameDraft}
+          onLoadGame={() => setSaveSlotsModalTab('load')}
+        />
+      )}
+
+      {streetShowdown && (
+        <StreetShowdownOverlay
+          data={streetShowdown}
+          onResolve={handleResolveShowdown}
+        />
+      )}
+
+      {showTurfRadar && (
+        <TurfRadarModal
+          game={game}
+          onClose={() => setShowTurfRadar(false)}
+          onNavigateToSide={(side) => scrollToQuadrant(side, 450)}
+        />
+      )}
+
+      {showIntro && (
+        <IntroSplashScreen
+          onStartGame={() => {
+            setShowIntro(false);
+            setShowNewGameDraft(true);
+          }}
+        />
+      )}
+
+      {!showIntro && showNewGameDraft && (
+        <NewGameDraftModal
+          initialAiCount={aiCount}
+          canClose={true}
+          savedGameMeta={latestSavedMeta}
+          savedSlotCount={savedSlotCount}
+          onResumeSavedGame={() => setSaveSlotsModalTab('load')}
+          onAiCountChange={setAiCount}
+          onCancel={() => setShowNewGameDraft(false)}
+          onComplete={handleCompleteNewGameDraft}
+        />
+      )}
+
+      {saveSlotsModalTab && (
+        <SaveSlotsModal
+          initialTab={saveSlotsModalTab}
+          currentGame={game}
+          slotMetas={slotMetas}
+          onSaveToSlot={handleSaveToSlot}
+          onLoadFromSlot={handleLoadFromSlot}
+          onDeleteSlot={handleDeleteSlot}
+          onClose={() => setSaveSlotsModalTab(null)}
+        />
+      )}
+
+      {showCheckMoneyModal && (
+        <ModalDialog
+          title="💰 Player Cash Balances"
+          description="Current cash and wealth standings for all players in the game:"
+          actions={[
+            {
+              label: 'Close',
+              variant: 'primary',
+              onClick: () => setShowCheckMoneyModal(false),
+            },
+          ]}
+        >
+          <div className="my-3 space-y-2">
+            {game.players.map((pl) => {
+              const isMe = !pl.isCpu;
+              const isCurrent = pl.id === (game.players[game.turnIndex]?.id ?? -1);
+              return (
+                <div
+                  key={pl.id}
+                  className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 ${
+                    isCurrent
+                      ? 'border-[#f5b942] bg-[#2c2211]'
+                      : 'border-[#2f3447] bg-[#1a1e2b]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className="h-3 w-3 rounded-full shrink-0"
+                      style={{ backgroundColor: pl.color }}
+                    />
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-display font-extrabold text-white">
+                          {pl.name}
+                        </span>
+                        {isMe && shortPlayerName(pl).toLowerCase() !== 'you' && (
+                          <span className="rounded-full bg-[#38bdf8]/20 px-2 py-0.5 text-[9.5px] font-black uppercase text-[#7dd3fc]">
+                            You
+                          </span>
+                        )}
+                        {isCurrent && (
+                          <span className="rounded-full bg-[#f5b942]/20 px-2 py-0.5 text-[9.5px] font-black uppercase text-[#fde047]">
+                            Current Turn
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-[#98a0b8]">
+                        Side: {pl.homeSide} · Crew: {playerPieces(game, pl.id).length} pieces
+                      </div>
+                    </div>
+                  </div>
+                  <div className="font-mono text-base font-black tabular-nums text-[#fde047]">
+                    {formatMoney(pl.cash)}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </ModalDialog>
+      )}
+
+      {saveToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-6 right-6 z-50 flex items-center gap-2 rounded-xl border border-[#f5b942] bg-[#17120a]/95 px-4 py-2.5 text-xs font-black tracking-wide text-[#fde047] shadow-[0_6px_24px_rgba(0,0,0,0.85)] backdrop-blur-md"
+        >
+          <span className="text-base">💾</span>
+          <span>{saveToast.message}</span>
+        </div>
+      )}
+
+      {/* Interactive touch listener during AI turns to instantly clear AI auto-scroll lock */}
+      {activePlayer?.isCpu && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-x-0 top-20 z-20 h-16 pointer-events-auto"
+          onTouchStart={() => {
+            // Tapping screen during AI turn releases scroll lock so human can scroll freely
+            aiTurnStartedKeyRef.current = 'user_interrupted';
+          }}
+          onClick={() => {
+            aiTurnStartedKeyRef.current = 'user_interrupted';
+          }}
+        />
+      )}
+
+      {showPiecePicker &&
+        isHumanTurn &&
+        game.phase === 'NEED_MOVE' &&
+        humanPlayer &&
+        game.drawnCard &&
+        (myPieces.length > 1 || Boolean(humanPlayer.hasCar)) && (
+          <PiecePickerModal
+            game={game}
+            player={humanPlayer}
+            pieces={myPieces}
+            drawnCard={game.drawnCard}
+            initialUseCar={usingCar}
+            onSelectPiece={(piece, useCarChoice) => {
+              setUsingCar(useCarChoice);
+              setShowPiecePicker(false);
+              setGame((prev) => ({ ...prev, selectedPieceId: piece.id }));
+              schedule(() => {
+                scrollToQuadrant(piece.side);
+              }, 100);
+            }}
+            onDriveToSide={(piece, destSide) => {
+              const card = game.drawnCard;
+              if (!card) return;
+              setShowPiecePicker(false);
+              setGame((prev) => ({ ...prev, selectedPieceId: piece.id }));
+              scrollToQuadrant(piece.side, 260, () => {
+                performCarRide(piece.id, destSide, card);
+              });
+            }}
+            onClose={() => setShowPiecePicker(false)}
+          />
+        )}
+
+      {showCarRideCharModal && isHumanTurn && humanPlayer?.hasCar && (
+        <CarRideCharacterModal
+          game={game}
+          player={humanPlayer}
+          pieces={myPieces}
+          currentRiderId={ridingCarPieceId}
+          onPickCharacter={handlePickCarRider}
+          onCancelRide={() => {
+            setRidingCarPieceId(null);
+            setShowCarRideCharModal(false);
+            triggerToast('Stepped back out of the car', 'info');
+          }}
+          onClose={() => setShowCarRideCharModal(false)}
+        />
+      )}
+
+      {showCarRideSideModal &&
+        isHumanTurn &&
+        game.phase === 'NEED_MOVE' &&
+        humanPlayer?.hasCar &&
+        game.drawnCard &&
+        ridingCarPieceId !== null &&
+        (() => {
+          const rider = myPieces.find((pc) => pc.id === ridingCarPieceId);
+          if (!rider) return null;
+          return (
+            <CarRideSideModal
+              game={game}
+              player={humanPlayer}
+              riderPiece={rider}
+              drawnCard={game.drawnCard}
+              onSelectSide={(destSide) => {
+                const card = game.drawnCard;
+                if (!card) return;
+                setShowCarRideSideModal(false);
+                scrollToQuadrant(rider.side, 220, () => {
+                  performCarRide(rider.id, destSide, card, { alreadyBoarded: true });
+                });
+              }}
+              onSwitchToWalk={() => {
+                setShowCarRideSideModal(false);
+                setRidingCarPieceId(null);
+                setShowPiecePicker(true);
+              }}
+            />
+          );
+        })()}
+
+      {showArtPreview && (
+        <Suspense fallback={null}>
+          <PieceArtPreviewModal onClose={() => setShowArtPreview(false)} />
+        </Suspense>
+      )}
+
+      {bloodSplatKey !== null && <BloodSplatOverlay splatKey={bloodSplatKey} />}
+
+      <OfflineIndicator />
+    </div>
+  );
+}
