@@ -416,9 +416,6 @@ export function OnlineMultiplayerModal({
               <h3 className="font-display text-lg font-extrabold text-white">
                 Sign In to Play Online Together
               </h3>
-              <p className="mx-auto mt-1.5 max-w-[420px] text-xs leading-relaxed text-[#98a0b8]">
-                Sign in with Google so you and your wife can host named games, join via text invite from anywhere (home Wi-Fi or work), and keep slow 5-hour games alive.
-              </p>
               {pendingInviteCode && (
                 <div className="mt-3 inline-block rounded-lg border border-[#38bdf8]/50 bg-[#122638] px-3 py-1.5 font-mono text-xs font-black text-[#7dd3fc]">
                   Invite Code Ready: {pendingInviteCode}
