@@ -108,7 +108,7 @@ export function SaveSlotsModal({
 
         {/* Slots List */}
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3.5">
-          {tab === 'load' && autoSaveMeta && (
+          {tab === 'load' && autoSaveMeta && !SAVE_SLOT_NUMBERS.some((s) => slotMetas[s]?.isAutoSave) && (
             <div className="rounded-xl border border-[#eab308]/60 bg-gradient-to-r from-[#2a220e] via-[#1c1a17] to-[#141724] p-3 shadow-md">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
@@ -169,9 +169,18 @@ export function SaveSlotsModal({
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-md bg-[#f5b942] px-2 py-0.5 font-mono text-[10px] font-black uppercase text-[#111]">
+                      <span
+                        className={`rounded-md px-2 py-0.5 font-mono text-[10px] font-black uppercase text-[#111] ${
+                          meta?.isAutoSave ? 'bg-[#eab308]' : 'bg-[#f5b942]'
+                        }`}
+                      >
                         Slot {slot}
                       </span>
+                      {meta?.isAutoSave && (
+                        <span className="rounded-md border border-[#eab308]/70 bg-[#eab308]/20 px-1.5 py-0.5 font-mono text-[10px] font-black uppercase text-[#fde047]">
+                          ⚡ Auto-Save
+                        </span>
+                      )}
                       {meta ? (
                         <span className="truncate text-sm font-black text-white">
                           {meta.slotName}
@@ -273,7 +282,7 @@ export function SaveSlotsModal({
         {/* Footer */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[#2f3447] bg-[#1b1f2d] px-4 py-3">
           <span className="text-[11px] font-semibold text-[#94a3b8]">
-            Manual slots stay locked until you overwrite or clear them.
+            Auto-save uses an open slot; manual saves stay locked until overwritten.
           </span>
           <button
             type="button"

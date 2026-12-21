@@ -164,7 +164,7 @@ function getOutcomeEffectHint(outcome: Outcome, player: Player): string {
     case 'cab':
       return 'Choose to stay free or pay $10–$20 taxi to another side';
     case 'free_hit':
-      return 'Adds a free H.I.T. to your crew on this side';
+      return 'Pick any open square on this side for your free H.I.T.';
     case 'shoot_outsider':
       return 'Shoot a rival piece on this side';
     case 'rob_outsider_half':

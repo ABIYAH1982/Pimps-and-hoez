@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { BellRing, FolderOpen, Play, Sparkles, Users } from 'lucide-react';
 import { sfx } from '../game/sound';
-import { PWAInstallButton } from './PWAInstallButton';
+import { PWAInstallButton, ShareAppButton } from './PWAInstallButton';
 import type { SavedGameMeta } from '../game/saveGame';
 
 interface IntroSplashScreenProps {
@@ -10,6 +10,7 @@ interface IntroSplashScreenProps {
   onlineYourTurnCount?: number;
   savedGameMeta?: SavedGameMeta | null;
   savedSlotCount?: number;
+  skipIntroAnimation?: boolean;
   onResumeGame: () => void;
   onLoadGame: () => void;
   onStartGame: () => void;
@@ -105,20 +106,28 @@ export function IntroSplashScreen({
   onlineYourTurnCount = 0,
   savedGameMeta,
   savedSlotCount = 0,
+  skipIntroAnimation = false,
   onResumeGame,
   onLoadGame,
   onStartGame,
   onOpenOnline,
 }: IntroSplashScreenProps) {
-  const [showIcon, setShowIcon] = useState(false);
-  const [showTitle, setShowTitle] = useState(false);
-  const [showStartPopup, setShowStartPopup] = useState(false);
-  const [showSkipHint, setShowSkipHint] = useState(false);
+  const [showIcon, setShowIcon] = useState(skipIntroAnimation);
+  const [showTitle, setShowTitle] = useState(skipIntroAnimation);
+  const [showStartPopup, setShowStartPopup] = useState(skipIntroAnimation);
+  const [showSkipHint, setShowSkipHint] = useState(skipIntroAnimation);
   const [celebrating, setCelebrating] = useState(false);
   const [fadingOut, setFadingOut] = useState(false);
   const startedRef = useRef(false);
 
   useEffect(() => {
+    if (skipIntroAnimation) {
+      setShowIcon(true);
+      setShowTitle(true);
+      setShowStartPopup(true);
+      setShowSkipHint(true);
+      return;
+    }
     const timers: number[] = [];
     // 0.0s - 0.55s: Pure black screen
     timers.push(window.setTimeout(() => setShowIcon(true), 550));
@@ -134,7 +143,7 @@ export function IntroSplashScreen({
     return () => {
       timers.forEach((id) => window.clearTimeout(id));
     };
-  }, [pendingInviteCode]);
+  }, [pendingInviteCode, skipIntroAnimation]);
 
   const handleResumeClick = () => {
     if (startedRef.current) return;
@@ -244,9 +253,8 @@ export function IntroSplashScreen({
         ))}
       </div>
 
-      {/* Top Install & Skip controls (subtle, appear after intro begins so black->icon hits cleanly) */}
-      <div className="relative z-20 flex h-10 w-full items-center justify-between px-4 pt-1.5 shrink-0">
-        <div>{showSkipHint && !celebrating && <PWAInstallButton modalZIndexClass="z-[120]" />}</div>
+      {/* Top Skip control (appears after intro begins so black->icon hits cleanly) */}
+      <div className="relative z-20 flex h-10 w-full items-center justify-end px-4 pt-1.5 shrink-0">
         {showSkipHint && !showStartPopup && !celebrating && (
           <button
             type="button"
@@ -445,6 +453,12 @@ export function IntroSplashScreen({
                     : 'Host Multiplayer / Join'}
               </span>
             </button>
+
+            {/* Row 4: Install App & Text Link */}
+            <div className="flex items-center justify-center gap-2 pt-0.5">
+              <PWAInstallButton modalZIndexClass="z-[120]" />
+              <ShareAppButton modalZIndexClass="z-[120]" />
+            </div>
           </div>
         )}
 

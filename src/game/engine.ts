@@ -88,6 +88,7 @@ export function cloneState(state: GameState): GameState {
     lastOutcomeBanner: state.lastOutcomeBanner ? { ...state.lastOutcomeBanner } : null,
     modal: null,
     positioningBg: state.positioningBg ? { ...state.positioningBg, bgIds: [...state.positioningBg.bgIds] } : null,
+    placingFreeHit: state.placingFreeHit ? { ...state.placingFreeHit } : null,
     pendingMystery: state.pendingMystery
       ? {
           ...state.pendingMystery,
@@ -657,6 +658,7 @@ export function createInitialGameFromDraft(
     revealed,
     modal: null,
     positioningBg: null,
+    placingFreeHit: null,
     pendingMystery: null,
     pendingJobPayouts: null,
     mysteryDeckId,
@@ -892,6 +894,7 @@ export function advanceToNextTurn(state: GameState) {
   state.phase = 'NEED_DRAW';
   state.drawnCard = null;
   state.pendingMystery = null;
+  state.placingFreeHit = null;
   state.activeTaxiPieceId = null;
   ensureValidSelection(state);
 }
@@ -903,6 +906,12 @@ export type OutcomeFollowup =
       playerId: number;
       side: Side;
       bgIds: number[];
+    }
+  | {
+      kind: 'PLACE_FREE_HIT';
+      playerId: number;
+      side: Side;
+      pieceName: string;
     }
   | {
       kind: 'MODAL';
@@ -2087,23 +2096,80 @@ export function resolveOutcomeOnSquare(
   }
 
   if (outcome.type === 'free_hit') {
-    const startSq = START_SQUARE[side].HIT;
     const existingNames = playerPieces(state, player.id)
       .map((pc) => pc.customName)
       .filter((n): n is string => Boolean(n));
     const hitName = pickUniqueRandomCharacterName('HIT', player.crewTheme, existingNames);
+
+    if (!player.isCpu) {
+      play(() => sfx.upgrade());
+      addLog(
+        state,
+        `${player.name} received a FREE H.I.T. (${hitName}) — pick any open square on ${side} Side!`,
+        'gain',
+      );
+      return {
+        kind: 'PLACE_FREE_HIT',
+        playerId: player.id,
+        side,
+        pieceName: hitName,
+      };
+    }
+
+    // CPU automatically picks an open square (< 2 pieces) to avoid 3-piece stacking.
+    const startSq = START_SQUARE[side].HIT;
+    let targetSide: Side = side;
+    let targetCoord: Coord | null = null;
+
+    if (piecesAt(state, side, startSq).length < 2) {
+      targetCoord = startSq;
+    } else {
+      targetCoord =
+        COORDS.find((c) => piecesAt(state, side, c).length === 0) ??
+        COORDS.find((c) => piecesAt(state, side, c).length < 2) ??
+        null;
+    }
+
+    if (!targetCoord) {
+      for (const otherSide of SIDES) {
+        if (otherSide === side) continue;
+        const openCoord =
+          COORDS.find((c) => piecesAt(state, otherSide, c).length === 0) ??
+          COORDS.find((c) => piecesAt(state, otherSide, c).length < 2) ??
+          null;
+        if (openCoord) {
+          targetSide = otherSide;
+          targetCoord = openCoord;
+          break;
+        }
+      }
+    }
+
+    if (!targetCoord) {
+      addLog(
+        state,
+        `${player.name} earned a FREE H.I.T. (${hitName}), but every square on the board is full (2/2)!`,
+        'neutral',
+      );
+      return evaluateOfferCrewModal(state, player, piece);
+    }
+
     state.pieces.push({
       id: state.nextPieceId++,
       ownerId: player.id,
       role: 'HIT',
-      side,
-      coord: startSq,
+      side: targetSide,
+      coord: targetCoord,
       shots: 0,
       customName: hitName,
       customization: createDefaultPieceCustomization(player.crewTheme, 'HIT'),
     });
     play(() => sfx.upgrade());
-    addLog(state, `${player.name} received a FREE H.I.T. (${hitName}) on ${side} ${startSq}!`, 'gain');
+    addLog(
+      state,
+      `${player.name} received a FREE H.I.T. (${hitName}) and placed her on ${targetSide} ${targetCoord}!`,
+      'gain',
+    );
     return evaluateOfferCrewModal(state, player, piece);
   }
 

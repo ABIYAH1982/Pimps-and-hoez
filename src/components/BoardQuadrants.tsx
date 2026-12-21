@@ -6,6 +6,7 @@ import {
   getBuyCost,
 } from '../game/config';
 import { getPieceDisplayName } from '../game/customization';
+import { shortPlayerName } from '../game/engine';
 import { getPieceArtwork } from '../game/pieceArt';
 import { getCityTurfDominance } from '../game/turf';
 import type { Coord, GameState, MoveDest, Piece, Side } from '../game/types';
@@ -16,6 +17,8 @@ interface BoardQuadrantsProps {
   selectedPiece: Piece | undefined;
   legalDests: MoveDest[];
   isPositioningBg: boolean;
+  placingFreeHitSide?: Side | null;
+  placingFreeHitAllowAnySide?: boolean;
   hiddenPieceId?: number | null;
   hiddenPieceIds?: number[] | null;
   cryingPieceId?: number | null;
@@ -30,6 +33,8 @@ export function BoardQuadrants({
   selectedPiece,
   legalDests,
   isPositioningBg,
+  placingFreeHitSide = null,
+  placingFreeHitAllowAnySide = false,
   hiddenPieceId,
   hiddenPieceIds,
   cryingPieceId,
@@ -132,8 +137,6 @@ export function BoardQuadrants({
                   const legal = legalDests.find((d) => d.side === side && d.coord === coord);
                   const isSelectedPieceHere =
                     selectedPiece?.side === side && selectedPiece?.coord === coord;
-                  const isTrailFrom =
-                    state.lastTrail?.fromSide === side && state.lastTrail?.fromCoord === coord;
                   const isTrailTo =
                     state.lastTrail?.toSide === side && state.lastTrail?.toCoord === coord;
                   const occ = state.pieces.filter((pc) => pc.side === side && pc.coord === coord);
@@ -143,15 +146,24 @@ export function BoardQuadrants({
                       (!hiddenPieceIds || !hiddenPieceIds.includes(pc.id)),
                   );
 
+                  const isFreeHitAllowedSide =
+                    Boolean(placingFreeHitSide) &&
+                    (placingFreeHitAllowAnySide || side === placingFreeHitSide);
+                  const isFreeHitOpen = isFreeHitAllowedSide && occ.length < 2;
+                  const isFreeHitFull = Boolean(placingFreeHitSide) && (!isFreeHitAllowedSide || occ.length >= 2);
+
                   let cellStyle = theme.tileIdle;
                   if (legal) {
                     cellStyle = legal.moveType === 'car_ride' ? theme.tileCar : theme.tileLegal;
                   } else if (isPositioningBg) {
                     cellStyle = theme.tileBgPos;
+                  } else if (isFreeHitOpen) {
+                    cellStyle =
+                      'border-black ring-2 ring-inset ring-emerald-300 bg-emerald-950/75 hover:ring-[#fde047] cell-legal-pulse text-white';
+                  } else if (isFreeHitFull) {
+                    cellStyle = `${theme.tileIdle} opacity-45`;
                   } else if (isTrailTo) {
                     cellStyle = theme.tileTrailTo;
-                  } else if (isTrailFrom) {
-                    cellStyle = theme.tileTrailFrom;
                   } else if (isSelectedPieceHere && visibleOcc.length > 0) {
                     cellStyle = theme.tileSelected;
                   }
@@ -167,9 +179,17 @@ export function BoardQuadrants({
                       type="button"
                       onClick={() => onCellClick(side, coord)}
                       aria-label={`${side} ${coord}, ${occ.length} of 2 occupied${
-                        legal ? ', legal move' : isPositioningBg ? ', place bodyguard here' : ''
+                        legal
+                          ? ', legal move'
+                          : isPositioningBg
+                            ? ', place bodyguard here'
+                            : isFreeHitOpen
+                              ? ', place free hoe in training here'
+                              : isFreeHitFull
+                                ? ', unavailable for free hoe in training'
+                                : ''
                       }`}
-                      className={`relative flex min-h-[68px] sm:min-h-[76px] flex-col justify-between rounded-[10px] border border-b-[3px] px-1.5 py-1 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_4px_10px_rgba(0,0,0,0.42)] transition-transform duration-150 ease-out active:translate-y-[1px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5b942] ${
+                      className={`relative flex min-h-[68px] sm:min-h-[76px] flex-col justify-between rounded-[10px] border-[3px] border-black px-1.5 py-1 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_4px_10px_rgba(0,0,0,0.42)] transition-transform duration-150 ease-out active:translate-y-[1px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5b942] ${
                         hasArtwork ? 'z-10 overflow-visible' : 'overflow-hidden'
                       } ${cellStyle}`}
                     >
@@ -199,6 +219,7 @@ export function BoardQuadrants({
                             const shortDisplay = pc.customName?.trim()
                               ? pc.customName.trim()
                               : meta.short;
+                            const ownerShort = own ? shortPlayerName(own) : 'Player';
                             const isBoss = pc.role === 'Pimp' || pc.role === 'Kingpin';
                             const squadHasAk = isBoss && Boolean(own?.hasAk47 || pc.hasAk47);
                             const squadHasGun = isBoss && Boolean(own?.hasGun || own?.hasAk47 || pc.hasGun || pc.hasAk47);
@@ -311,10 +332,16 @@ export function BoardQuadrants({
                                     style={{
                                       color: isPunched ? '#fdba74' : isCrying ? '#7dd3fc' : ownerColor,
                                     }}
-                                    className="mt-0.5 max-w-[78px] truncate font-mono text-[7.5px] font-black leading-none tracking-wide drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
+                                    className="mt-0.5 max-w-[78px] truncate rounded bg-black/70 px-1 py-[1px] font-mono text-[7.5px] font-black leading-none tracking-wide drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
                                   >
                                     {isPunched ? '😵 ' : isCrying ? '😭 ' : ''}
                                     {shortDisplay}
+                                  </span>
+                                  <span
+                                    style={{ borderColor: `${ownerColor}66` }}
+                                    className="mt-[1px] max-w-[78px] truncate rounded border bg-[#0b0e16]/90 px-1 py-[1px] font-sans text-[7px] font-bold leading-none text-white/95 shadow-sm"
+                                  >
+                                    {ownerShort}
                                   </span>
 
                                   {(squadHasGun || pc.shots > 0) && (
@@ -361,7 +388,7 @@ export function BoardQuadrants({
                                 <span aria-hidden="true" className="text-[10.5px] leading-none">
                                   {isPunched ? '😵' : isCrying ? '😭' : meta.icon}
                                 </span>
-                                <span>{shortDisplay}</span>
+                                <span className="max-w-[66px] truncate">{ownerShort} · {shortDisplay}</span>
                                 {squadHasGun && (
                                   <span
                                     title={`Squad ${squadHasAk ? 'AK-47' : 'Gun'} (${squadBullets} shared bullets)`}
@@ -381,6 +408,10 @@ export function BoardQuadrants({
                         </div>
                       ) : isPositioningBg ? (
                         <div className="text-center text-[10px] font-extrabold tracking-wide text-[#7dd3fc]">
+                          PLACE
+                        </div>
+                      ) : isFreeHitOpen ? (
+                        <div className="text-center text-[10px] font-extrabold tracking-wide text-emerald-300">
                           PLACE
                         </div>
                       ) : (

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { Bell, BellRing, Users, Volume2, VolumeX, Wifi } from 'lucide-react';
+import { Bell, BellRing, Home, Save, Users, Volume2, VolumeX, Wifi } from 'lucide-react';
 import { auth } from './firebase';
 import { BloodSplatOverlay } from './components/BloodSplatOverlay';
 import { BoardQuadrants } from './components/BoardQuadrants';
@@ -27,7 +27,6 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { OnlineMultiplayerModal } from './components/OnlineMultiplayerModal';
 import { PiecePickerModal } from './components/PiecePickerModal';
 import { PIMP_MOBILE_STYLES, PimpMobileCar } from './components/PimpMobileCar';
-import { PWAInstallButton, ShareAppButton } from './components/PWAInstallButton';
 import { useTurnNotifications } from './hooks/useTurnNotifications';
 import {
   clearInviteRoomFromUrl,
@@ -67,6 +66,7 @@ const PieceArtPreviewModal = lazy(() =>
   import('./components/PieceArtPreviewModal').then((m) => ({ default: m.PieceArtPreviewModal })),
 );
 import {
+  COORDS,
   GAME_CONFIG,
   ROLE_META,
   SIDE_ACCENT,
@@ -75,7 +75,7 @@ import {
   getBuyCost,
   getUpgradeCost,
 } from './game/config';
-import { getPieceDisplayName } from './game/customization';
+import { createDefaultPieceCustomization, getPieceDisplayName } from './game/customization';
 import type { CarCustomization, PieceCustomization } from './game/customization';
 import {
   advanceToNextTurn,
@@ -111,6 +111,7 @@ import {
   hasAnyCarMoveForPlayer,
   hasAnyLegalMoveForPlayer,
   hasAnyTaxiMoveForPiece,
+  piecesAt,
   playerPieces,
   resolveOutcomeOnSquare,
   runCpuPreDraw,
@@ -221,6 +222,11 @@ export default function App() {
   const [showTurfRadar, setShowTurfRadar] = useState<boolean>(false);
   const [showActivePiecesModal, setShowActivePiecesModal] = useState<boolean>(false);
   const [streetShowdown, setStreetShowdown] = useState<StreetShowdownData | null>(null);
+  const [skipIntroOnMenuReturn, setSkipIntroOnMenuReturn] = useState<boolean>(false);
+  const [roundStandingsPopup, setRoundStandingsPopup] = useState<{
+    roundCompleted: number;
+    nextRound: number;
+  } | null>(null);
   const [charCustomizer, setCharCustomizer] = useState<
     | { mode: 'buy'; role: 'HIT' | 'BG' | 'Pimp'; side: Side; cost: number }
     | { mode: 'edit'; piece: Piece }
@@ -288,6 +294,9 @@ export default function App() {
   const showIntroRef = useRef<boolean>(showIntro);
   const showNewGameDraftRef = useRef<boolean>(showNewGameDraft);
   const showOnlineModalRef = useRef<boolean>(showOnlineModal);
+  const aiCountRef = useRef<number>(aiCount);
+  const streetShowdownRef = useRef<StreetShowdownData | null>(streetShowdown);
+  const prevRoundRef = useRef<number>(game.round);
   const lastSyncedSeqRef = useRef<number>(-1);
   const isApplyingRemoteRef = useRef<boolean>(false);
   const suppressRemoteTurfTransferRef = useRef<boolean>(false);
@@ -324,6 +333,8 @@ export default function App() {
   showIntroRef.current = showIntro;
   showNewGameDraftRef.current = showNewGameDraft;
   showOnlineModalRef.current = showOnlineModal;
+  aiCountRef.current = aiCount;
+  streetShowdownRef.current = streetShowdown;
 
   const isMyOnlineTurnNow = Boolean(
     activeRoom &&
@@ -437,6 +448,9 @@ export default function App() {
             skipNextTurfPopupRef.current = true;
           }
           const hydrated = hydrateGameFromFirestore(room.gameState);
+          if (isInitialRoomLoad) {
+            prevRoundRef.current = hydrated.round;
+          }
           lastOutgoingFingerprintRef.current = JSON.stringify(sanitizeGameForFirestore(hydrated));
 
           const tr = hydrated.lastTrail;
@@ -591,6 +605,56 @@ export default function App() {
     saveAutoSaveGame(game, aiCount);
     setSlotMetas(getAllSavedSlotMetas());
   }, [game, aiCount, activeRoom]);
+
+  // Trigger auto-save if player accidentally closes, refreshes, or backgrounds the app
+  useEffect(() => {
+    const performEmergencyAutoSave = () => {
+      const current = gameRef.current;
+      if (
+        onlineRoomRef.current ||
+        current.phase === 'GAME_OVER' ||
+        showIntroRef.current ||
+        showNewGameDraftRef.current
+      ) {
+        return;
+      }
+      saveAutoSaveGame(current, aiCountRef.current);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        performEmergencyAutoSave();
+      }
+    };
+
+    window.addEventListener('beforeunload', performEmergencyAutoSave);
+    window.addEventListener('pagehide', performEmergencyAutoSave);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', performEmergencyAutoSave);
+      window.removeEventListener('pagehide', performEmergencyAutoSave);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
+
+  // Detect end of each round (deck exhausted & round number incremented) to show 1st–Last cash standings
+  useEffect(() => {
+    if (showIntro || showNewGameDraft || game.phase === 'GAME_OVER') {
+      prevRoundRef.current = game.round;
+      return;
+    }
+    if (game.round > prevRoundRef.current) {
+      const completed = prevRoundRef.current;
+      prevRoundRef.current = game.round;
+      sfx.jobHooray();
+      setRoundStandingsPopup({
+        roundCompleted: completed,
+        nextRound: game.round,
+      });
+    } else if (game.round < prevRoundRef.current) {
+      prevRoundRef.current = game.round;
+    }
+  }, [game.round, game.phase, showIntro, showNewGameDraft]);
 
   // Detect anytime a side's turf dominance shifts to a new owner (takeover or first lock-down)
   useEffect(() => {
@@ -1165,6 +1229,20 @@ export default function App() {
         return;
       }
 
+      if (followup.kind === 'PLACE_FREE_HIT' && !isCpu) {
+        draft.phase = 'PLACING_FREE_HIT';
+        draft.placingFreeHit = {
+          playerId: followup.playerId,
+          side: followup.side,
+          pieceName: followup.pieceName,
+        };
+        schedule(() => {
+          const el = document.getElementById(`quad-${followup.side}`);
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 180);
+        return;
+      }
+
       if (followup.kind === 'MODAL' && !isCpu) {
         draft.phase = 'AWAITING_CHOICE';
         draft.modal = {
@@ -1284,6 +1362,10 @@ export default function App() {
         }
 
         if (isCpu) {
+          if (outcome?.type === 'payday') {
+            finishTurn();
+            return;
+          }
           setResultPopup({
             headline: boldHeadline,
             subtext: isAlreadyHeldJob
@@ -1600,7 +1682,7 @@ export default function App() {
               const stakes = baseStakesBySide[destSide] * (isKingpinBonus ? 2 : 1);
               const rivalOwner = d.players[rivalBossOnTile.ownerId];
 
-              setStreetShowdown({
+              const showdownPayload: StreetShowdownData = {
                 side: destSide,
                 coord: destCoord,
                 challenger: {
@@ -1623,8 +1705,11 @@ export default function App() {
                 },
                 stakes,
                 isKingpinBonus,
-              });
+              };
               d.phase = 'AWAITING_CHOICE';
+              window.setTimeout(() => {
+                setStreetShowdown((existing) => existing ?? showdownPayload);
+              }, 0);
               return d;
             }
 
@@ -1766,7 +1851,8 @@ export default function App() {
 
   const handleResolveShowdown = useCallback(
     (result: { winnerId: number; loserId: number; stakes: number; isEviction: boolean }) => {
-      const activeShowdown = streetShowdown;
+      const activeShowdown = streetShowdownRef.current;
+      streetShowdownRef.current = null;
       setStreetShowdown(null);
       if (!activeShowdown) return;
 
@@ -1774,7 +1860,10 @@ export default function App() {
         const d = cloneState(curr);
         const winnerPlayer = d.players[result.winnerId];
         const loserPlayer = d.players[result.loserId];
-        if (!winnerPlayer || !loserPlayer) return d;
+        if (!winnerPlayer || !loserPlayer) {
+          advanceToNextTurn(d);
+          return d;
+        }
 
         applyCashDelta(d, winnerPlayer, +result.stakes, `Won Street Showdown on ${activeShowdown.side}`);
         applyCashDelta(d, loserPlayer, -result.stakes, `Lost Street Showdown on ${activeShowdown.side}`);
@@ -1830,9 +1919,11 @@ export default function App() {
 
         if (!isChallengerWinner && result.isEviction) {
           if (challengerPlayer?.isCpu) {
-            finishCpuTurnAfterResult();
+            advanceToNextTurn(d);
           } else if (challengerPlayer) {
             enterPostMoveOrAdvance(d, challengerPlayer);
+          } else {
+            advanceToNextTurn(d);
           }
           return d;
         }
@@ -1882,12 +1973,15 @@ export default function App() {
             cashBefore: challengerPlayer.cash,
             outcome: cpuPickedOutcome,
           });
+          return d;
         }
 
+        // Guaranteed recovery so phase never stalls in AWAITING_CHOICE
+        advanceToNextTurn(d);
         return d;
       });
     },
-    [applyFollowupToState, finishCpuTurnAfterResult, streetShowdown, triggerToast],
+    [applyFollowupToState, triggerToast],
   );
 
   const performCarRide = useCallback(
@@ -2166,7 +2260,11 @@ export default function App() {
       showNewGameDraft ||
       celebration ||
       turfShiftQueue.length > 0 ||
-      (game.pendingJobPayouts && game.pendingJobPayouts.length > 0) ||
+      roundStandingsPopup ||
+      (game.pendingJobPayouts &&
+        game.pendingJobPayouts.length > 0 &&
+        !game.pendingJobPayouts[0].isCpu &&
+        (!activeRoom || game.pendingJobPayouts[0].playerId === (activeRoom.seats.find((s) => s.uid === authUser?.uid && !s.isCpu)?.playerId ?? -1))) ||
       game.phase !== 'NEED_DRAW'
     ) {
       return;
@@ -2336,7 +2434,11 @@ export default function App() {
       showNewGameDraft ||
       celebration ||
       turfShiftQueue.length > 0 ||
-      (game.pendingJobPayouts && game.pendingJobPayouts.length > 0) ||
+      roundStandingsPopup ||
+      (game.pendingJobPayouts &&
+        game.pendingJobPayouts.length > 0 &&
+        !game.pendingJobPayouts[0].isCpu &&
+        (!activeRoom || game.pendingJobPayouts[0].playerId === (activeRoom.seats.find((s) => s.uid === authUser?.uid && !s.isCpu)?.playerId ?? -1))) ||
       resultPopup ||
       aiDrawPrompt ||
       bossConfrontation ||
@@ -2375,9 +2477,17 @@ export default function App() {
   const jobPayoutSoundKeyRef = useRef<string | null>(null);
   useEffect(() => {
     const payouts = game.pendingJobPayouts;
+    const isMyPaydayNow = Boolean(
+      payouts &&
+        payouts.length > 0 &&
+        !payouts[0].isCpu &&
+        (!activeRoom ||
+          payouts[0].playerId ===
+            (activeRoom.seats.find((s) => s.uid === authUser?.uid && !s.isCpu)?.playerId ?? -1)),
+    );
     if (
+      !isMyPaydayNow ||
       !payouts ||
-      payouts.length === 0 ||
       showNewGameDraft ||
       celebration ||
       resultPopup ||
@@ -2393,7 +2503,7 @@ export default function App() {
       jobPayoutSoundKeyRef.current = key;
       sfx.jobHooray();
     }
-  }, [bossConfrontation, celebration, game.pendingJobPayouts, game.round, game.turn, resultPopup, showNewGameDraft]);
+  }, [activeRoom, authUser, bossConfrontation, celebration, game.pendingJobPayouts, game.round, game.turn, resultPopup, showNewGameDraft]);
 
   const turfShiftSoundKeyRef = useRef<string | null>(null);
   useEffect(() => {
@@ -2408,8 +2518,14 @@ export default function App() {
       shootout ||
       driveBy ||
       streetShowdown ||
+      roundStandingsPopup ||
       game.pendingMystery ||
-      (game.pendingJobPayouts && game.pendingJobPayouts.length > 0)
+      (game.pendingJobPayouts &&
+        game.pendingJobPayouts.length > 0 &&
+        !game.pendingJobPayouts[0].isCpu &&
+        (!activeRoom ||
+          game.pendingJobPayouts[0].playerId ===
+            (activeRoom.seats.find((s) => s.uid === authUser?.uid && !s.isCpu)?.playerId ?? -1)))
     ) {
       if (!activeShift) turfShiftSoundKeyRef.current = null;
       return;
@@ -2426,12 +2542,15 @@ export default function App() {
       }
     }
   }, [
+    activeRoom,
+    authUser,
     bossConfrontation,
     celebration,
     driveBy,
     game.pendingJobPayouts,
     game.pendingMystery,
     resultPopup,
+    roundStandingsPopup,
     shootout,
     showIntro,
     showNewGameDraft,
@@ -2494,6 +2613,8 @@ export default function App() {
         avoidMysteryDeckId: gameRef.current.mysteryDeckId,
       });
       const deckEdition = getMysteryDeckEdition(newGame.mysteryDeckId);
+      prevRoundRef.current = newGame.round;
+      setRoundStandingsPopup(null);
       setGame(newGame);
       saveAutoSaveGame(newGame, Math.max(1, slots.length - 1));
       setSlotMetas(getAllSavedSlotMetas());
@@ -2646,6 +2767,8 @@ export default function App() {
         advanceToNextTurn(loadedGame);
       }
 
+      prevRoundRef.current = loadedGame.round;
+      setRoundStandingsPopup(null);
       setAiCount(payload.aiCount);
       setGame(loadedGame);
       setSlotMetas(getAllSavedSlotMetas());
@@ -2710,6 +2833,46 @@ export default function App() {
       setShowNewGameDraft(true);
     }
   }, [handleApplyLoadedGame, triggerToast]);
+
+  const handleReturnToMainMenu = useCallback(() => {
+    const current = gameRef.current;
+    let didSave = false;
+    if (!onlineRoomRef.current && current.phase !== 'GAME_OVER' && !showNewGameDraftRef.current) {
+      const saved = saveAutoSaveGame(current, aiCountRef.current);
+      setSlotMetas(getAllSavedSlotMetas());
+      didSave = Boolean(saved);
+    }
+    clearTimers();
+    setFlyingAnim(null);
+    setBossConfrontation(null);
+    setShootout(null);
+    setDriveBy(null);
+    setStreetShowdown(null);
+    setSaveSlotsModalTab(null);
+    setShowBuyModal(false);
+    setShowShootModal(false);
+    setShowDriveByModal(false);
+    setShowUpgradeModal(false);
+    setShowPiecePicker(false);
+    setShowCheckMoneyModal(false);
+    setShowMyJobsModal(false);
+    setShowTurfRadar(false);
+    setShowActivePiecesModal(false);
+    setShowRulesModal(false);
+    setShowArtPreview(false);
+    setCharCustomizer(null);
+    setCarCustomizerMode(null);
+    setShowCarRideCharModal(false);
+    setShowCarRideSideModal(false);
+    setShowTaxiCharModal(false);
+    setShowTaxiSideModal(false);
+    setShowNewGameDraft(false);
+    setSkipIntroOnMenuReturn(true);
+    setShowIntro(true);
+    if (didSave) {
+      triggerToast('Game auto-saved · Main Menu');
+    }
+  }, [clearTimers, triggerToast]);
 
   const handleDrawCard = useCallback(() => {
     const prev = gameRef.current;
@@ -2802,8 +2965,14 @@ export default function App() {
       celebration ||
       aiDrawPrompt ||
       resultPopup ||
+      roundStandingsPopup ||
       game.pendingMystery ||
-      (game.pendingJobPayouts && game.pendingJobPayouts.length > 0)
+      (game.pendingJobPayouts &&
+        game.pendingJobPayouts.length > 0 &&
+        !game.pendingJobPayouts[0].isCpu &&
+        (!activeRoom ||
+          game.pendingJobPayouts[0].playerId ===
+            (activeRoom.seats.find((s) => s.uid === authUser?.uid && !s.isCpu)?.playerId ?? -1)))
     ) {
       return;
     }
@@ -2819,9 +2988,12 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    activeRoom,
+    authUser,
     game.phase,
     game.pendingMystery,
     game.pendingJobPayouts,
+    roundStandingsPopup,
     showRulesModal,
     showBuyModal,
     showUpgradeModal,
@@ -2862,6 +3034,13 @@ export default function App() {
           activePlayer.id === humanPlayer?.id)),
   );
   isHumanTurnRef.current = isHumanTurn;
+
+  const hasMyPendingPayday = Boolean(
+    game.pendingJobPayouts &&
+      game.pendingJobPayouts.length > 0 &&
+      !game.pendingJobPayouts[0].isCpu &&
+      game.pendingJobPayouts[0].playerId === humanPlayer?.id,
+  );
 
   // Outgoing state sync: only the client owning turnUid in Firestore pushes settled state transitions
   useEffect(() => {
@@ -3071,10 +3250,76 @@ export default function App() {
     [schedule],
   );
 
+  const handlePlaceFreeHit = useCallback(
+    (destSide: Side, destCoord: Coord) => {
+      const prev = gameRef.current;
+      if (prev.phase !== 'PLACING_FREE_HIT' || !prev.placingFreeHit) return;
+      const { playerId, side: targetSide, pieceName } = prev.placingFreeHit;
+      const targetSideHasOpen = COORDS.some((c) => piecesAt(prev, targetSide, c).length < 2);
+      if (targetSideHasOpen && destSide !== targetSide) {
+        triggerToast(`Pick an open square on ${targetSide} Side for ${pieceName}.`, 'info');
+        return;
+      }
+      if (piecesAt(prev, destSide, destCoord).length >= 2) {
+        triggerToast(`${destSide} ${destCoord} already has 2 pieces — pick an open square.`, 'info');
+        return;
+      }
+
+      sfx.upgrade();
+      setGame((curr) => {
+        if (curr.phase !== 'PLACING_FREE_HIT' || !curr.placingFreeHit) return curr;
+        const d = cloneState(curr);
+        const dp = d.players[playerId];
+        if (!dp) {
+          d.placingFreeHit = null;
+          enterPostMoveOrAdvance(d, d.players[d.turnIndex]);
+          return d;
+        }
+        const newPieceId = d.nextPieceId++;
+        d.pieces.push({
+          id: newPieceId,
+          ownerId: dp.id,
+          role: 'HIT',
+          side: destSide,
+          coord: destCoord,
+          shots: 0,
+          customName: pieceName,
+          customization: createDefaultPieceCustomization(dp.crewTheme, 'HIT'),
+        });
+        d.selectedPieceId = newPieceId;
+        d.placingFreeHit = null;
+        d.lastOutcomeBanner = {
+          side: destSide,
+          coord: destCoord,
+          role: 'HIT',
+          label: `Free H.I.T. (${pieceName}) placed on ${destSide} ${destCoord}!`,
+          playerName: dp.name,
+          tone: 'gain',
+        };
+        d.logs.unshift({
+          id: d.nextLogId++,
+          round: d.round,
+          turnText: `${dp.name} · T${dp.turnsTaken}`,
+          message: `${dp.name} placed FREE H.I.T. (${pieceName}) on ${destSide} ${destCoord}!`,
+          tone: 'gain',
+        });
+        if (!checkWinner(d)) {
+          enterPostMoveOrAdvance(d, dp);
+        }
+        return d;
+      });
+    },
+    [triggerToast],
+  );
+
   const handleCellClick = (side: Side, coord: Coord) => {
     if (!isHumanTurn) return;
     if (game.phase === 'POSITIONING_BG') {
       handlePlaceBodyguard(side, coord);
+      return;
+    }
+    if (game.phase === 'PLACING_FREE_HIT') {
+      handlePlaceFreeHit(side, coord);
       return;
     }
     const ownPieceHere = game.pieces.find(
@@ -3130,6 +3375,9 @@ export default function App() {
         : `Drew [${game.drawnCard}] — select a piece & tap a glowing square.`;
     }
     if (game.phase === 'POSITIONING_BG') return 'Position Bodyguard — click any square on any side (ends turn, no square effect).';
+    if (game.phase === 'PLACING_FREE_HIT' && game.placingFreeHit) {
+      return `Free H.I.T. (${game.placingFreeHit.pieceName}) — tap any open square (max 2 per spot) to place her.`;
+    }
     if (game.phase === 'ANIMATING') {
       return flyingAnim?.carMode
         ? `🚗 Driving to ${flyingAnim.destSide} ${flyingAnim.destCoord}…`
@@ -3159,115 +3407,67 @@ export default function App() {
 
   return (
     <div className="min-h-screen overflow-x-clip bg-[#0c0e14] pb-40 text-[#f3f5fa]">
-      {/* Sticky Header */}
+      {/* Sticky Header — Clean, Uncrowded 5-Action Bar */}
       <header
         ref={headerRef}
-        className="sticky top-0 z-30 border-b border-[#2f3447] bg-[#161923]/95 px-3 py-2.5 backdrop-blur-sm"
+        className="sticky top-0 z-30 border-b border-[#2f3447] bg-[#161923]/95 px-2 py-2 backdrop-blur-sm sm:px-3"
       >
-        <div className="mx-auto flex max-w-[980px] flex-wrap items-center justify-between gap-2">
-          <h1 className="font-display text-[17px] font-extrabold tracking-tight text-white">
-            Pimps &amp; Hoes
-          </h1>
+        <div className="mx-auto grid max-w-[980px] grid-cols-5 gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={handleReturnToMainMenu}
+            title="Auto-save and return to Main Menu"
+            className="flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl border border-[#2f3447] bg-[#1f2330] px-1 py-1.5 text-[9.5px] font-black uppercase tracking-wide text-[#f3f5fa] transition-all hover:border-[#f5b942] hover:bg-[#2a2f42] active:scale-[0.96] sm:flex-row sm:gap-1.5 sm:px-2.5 sm:text-[11px]"
+          >
+            <Home className="h-3.5 w-3.5 shrink-0 text-[#f5b942]" />
+            <span className="truncate">Menu</span>
+          </button>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="rounded-full border border-[#f5b942]/45 bg-[#1f2330] px-2.5 py-1 text-[11px] font-bold tabular-nums text-[#f5b942]">
-              Round {game.round} · Turn {game.turn} · {game.deck.length} Cards Left
+          <button
+            type="button"
+            onClick={() => setSaveSlotsModalTab('save')}
+            title="Choose Slot 1, 2, or 3 and save your game"
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl border px-1 py-1.5 text-[9.5px] font-black uppercase tracking-wide transition-all active:scale-[0.96] sm:flex-row sm:gap-1.5 sm:px-2.5 sm:text-[11px] ${
+              saveFeedback
+                ? 'border-emerald-400 bg-emerald-950 text-emerald-300 shadow-[0_0_12px_rgba(52,211,153,0.5)]'
+                : 'border-[#f5b942] bg-gradient-to-r from-[#2c1a0e] via-[#3d2714] to-[#25150a] text-[#fde047] hover:border-[#fde047] hover:brightness-110'
+            }`}
+          >
+            <Save className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{saveFeedback ? 'Saved!' : 'Save'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowActivePiecesModal(true)}
+            title="View all of your active characters, stats, jobs, and jump to any quadrant"
+            className="flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl border border-[#f5b942]/75 bg-[#2a2211]/90 px-1 py-1.5 text-[9.5px] font-black uppercase tracking-wide text-[#fde047] transition-all hover:border-[#facc15] hover:bg-[#382d16] active:scale-[0.96] sm:flex-row sm:gap-1.5 sm:px-2.5 sm:text-[11px]"
+          >
+            <span className="text-xs leading-none">👥</span>
+            <span className="truncate">Crew ({myPieces.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowMyJobsModal(true)}
+            title="View your active periodic jobs across all sides"
+            className="flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl border border-amber-400/75 bg-amber-950/80 px-1 py-1.5 text-[9.5px] font-black uppercase tracking-wide text-amber-200 transition-all hover:border-amber-300 hover:bg-amber-900 active:scale-[0.96] sm:flex-row sm:gap-1.5 sm:px-2.5 sm:text-[11px]"
+          >
+            <span className="text-xs leading-none">💼</span>
+            <span className="truncate">
+              Jobs ({humanPlayer ? getAllActiveJobsForPlayer(humanPlayer).length : 0})
             </span>
-            <button
-              type="button"
-              onClick={() => setSaveSlotsModalTab('save')}
-              title="Choose Slot 1, 2, or 3 and name your save"
-              className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-black uppercase tracking-wide transition-all active:scale-[0.96] ${
-                saveFeedback
-                  ? 'border-emerald-400 bg-emerald-950 text-emerald-300 shadow-[0_0_12px_rgba(52,211,153,0.5)]'
-                  : 'border-[#f5b942] bg-gradient-to-r from-[#2c1a0e] via-[#3d2714] to-[#25150a] text-[#fde047] shadow-[0_0_10px_rgba(245,185,66,0.25)] hover:border-[#fde047] hover:brightness-110'
-              }`}
-            >
-              <span>{saveFeedback ? '✓' : '💾'}</span>
-              <span>{saveFeedback ? 'Saved!' : 'Save Game'}</span>
-            </button>
-            {savedSlotCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setSaveSlotsModalTab('load')}
-                title="Load a saved game from Slot 1, 2, or 3"
-                className="flex items-center gap-1.5 rounded-full border border-sky-400/60 bg-sky-950/70 px-2.5 py-1 text-[11px] font-black uppercase tracking-wide text-sky-200 shadow-[0_0_8px_rgba(56,189,248,0.2)] hover:border-sky-300 hover:bg-sky-900/80 transition-all active:scale-[0.96]"
-              >
-                <span>📂</span>
-                <span>Load ({savedSlotCount})</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setShowMyJobsModal(true)}
-              title="View your active periodic jobs across all sides"
-              className="flex items-center gap-1.5 rounded-full border border-amber-400/75 bg-amber-950/80 px-3 py-1 text-[11px] font-black uppercase tracking-wide text-amber-200 shadow-[0_0_10px_rgba(245,185,66,0.3)] hover:border-amber-300 hover:bg-amber-900 transition-all active:scale-[0.96]"
-            >
-              <span>💼</span>
-              <span>
-                My Jobs ({humanPlayer ? getAllActiveJobsForPlayer(humanPlayer).length : 0})
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowActivePiecesModal(true)}
-              title="View all of your active characters, stats, jobs, and jump to any quadrant"
-              className="flex items-center gap-1.5 rounded-full border border-[#f5b942]/75 bg-[#2a2211]/90 px-3 py-1 text-[11px] font-black uppercase tracking-wide text-[#fde047] shadow-[0_0_10px_rgba(245,185,66,0.28)] hover:border-[#facc15] hover:bg-[#382d16] transition-all active:scale-[0.96]"
-            >
-              <span>👥</span>
-              <span>My Crew ({myPieces.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowTurfRadar(true)}
-              title="View full-city Birds-Eye Radar, territory dominance & piece tracking"
-              className="flex items-center gap-1.5 rounded-full border border-amber-400/80 bg-gradient-to-r from-amber-950/90 to-purple-950/90 px-3 py-1 text-[11px] font-black uppercase tracking-wide text-amber-200 shadow-[0_0_12px_rgba(245,185,66,0.35)] hover:border-amber-300 hover:brightness-110 transition-all active:scale-[0.96]"
-            >
-              <span>🛰️</span>
-              <span>Turf Radar</span>
-            </button>
-            <span className="rounded-full border border-[#e74c3c]/45 bg-[#1f2330] px-2.5 py-1 text-[11px] font-bold tabular-nums text-[#ff8a80]">
-              Debt Limit: -${Math.abs(GAME_CONFIG.DEBT_LIMIT).toLocaleString()} ·{' '}
-              {GAME_CONFIG.MAX_SHOTS}-Shot KO
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowArtPreview(true)}
-              className="rounded-[8px] border border-[#f5b942]/60 bg-[#2a2417] px-2.5 py-1 text-[11px] font-bold text-[#f5b942] hover:bg-[#3a311e]"
-            >
-              Art Preview
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowRulesModal(true)}
-              className="rounded-[8px] border border-[#2f3447] bg-[#1f2330] px-2.5 py-1 text-[11px] font-bold text-[#f3f5fa] hover:border-[#4b5370]"
-            >
-              Rules &amp; Jobs
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowOnlineModal(true)}
-              title="Host, join, or switch 2-8 player online games"
-              className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-black uppercase tracking-wide transition-all active:scale-[0.96] ${
-                onlineYourTurnCount > 0
-                  ? 'border-[#22c55e] bg-emerald-950/90 text-emerald-200 shadow-[0_0_12px_rgba(34,197,94,0.45)]'
-                  : activeRoom
-                    ? 'border-[#38bdf8] bg-[#122638] text-[#7dd3fc]'
-                    : 'border-[#38bdf8]/60 bg-[#142030] text-[#7dd3fc] hover:border-[#38bdf8]'
-              }`}
-            >
-              <Wifi className="h-3.5 w-3.5" />
-              <span>
-                {onlineYourTurnCount > 0
-                  ? `Online (${onlineYourTurnCount} Turn!)`
-                  : activeRoom
-                    ? `Online · ${activeRoom.roomId}`
-                    : 'Play Online'}
-              </span>
-            </button>
-            <PWAInstallButton />
-            <ShareAppButton />
-          </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowTurfRadar(true)}
+            title="View full-city Birds-Eye Radar, territory dominance & piece tracking"
+            className="flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl border border-amber-400/80 bg-gradient-to-r from-amber-950/90 to-purple-950/90 px-1 py-1.5 text-[9.5px] font-black uppercase tracking-wide text-amber-200 transition-all hover:border-amber-300 hover:brightness-110 active:scale-[0.96] sm:flex-row sm:gap-1.5 sm:px-2.5 sm:text-[11px]"
+          >
+            <span className="text-xs leading-none">🛰️</span>
+            <span className="truncate">Radar</span>
+          </button>
         </div>
 
         {/* Persistent colorful AI Turn Banner (ONLY player short name — no N/S/E/W!) */}
@@ -3946,29 +4146,8 @@ export default function App() {
           )}
         </section>
 
-        {/* Legend + Position BG Banner + 4 Board Quadrants */}
+        {/* Position BG Banner + 4 Board Quadrants */}
         <section className="mb-2.5 rounded-2xl border-2 border-[#f5b942]/30 bg-gradient-to-b from-[#161a2e] via-[#0e111d] to-[#1a1026] p-2.5 shadow-[0_18px_50px_rgba(0,0,0,0.75)]">
-          <div className="mb-2.5 flex flex-wrap gap-1.5 border-b border-white/10 pb-2">
-            {(
-              [
-                ['Pimp', 'Pimp'],
-                ['Kingpin', 'Kingpin'],
-                ['HIT', 'H.I.T'],
-                ['Hoe', 'Hoe'],
-                ['BB', 'Bottom Bitch'],
-                ['BG', 'Bodyguard'],
-              ] as const
-            ).map(([role, label]) => (
-              <span
-                key={role}
-                className="inline-flex items-center gap-1 rounded-[6px] border border-[#2f3447] bg-[#1f2330] px-2 py-0.5 text-[11px] font-semibold text-[#f3f5fa]"
-              >
-                <span aria-hidden="true">{ROLE_META[role].icon}</span>
-                <span>{label}</span>
-              </span>
-            ))}
-          </div>
-
           {game.phase === 'POSITIONING_BG' && game.positioningBg && isHumanTurn && (
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#38bdf8] bg-[#132535] px-3 py-2 text-[12px]">
               <div className="flex flex-wrap items-center gap-2">
@@ -4027,6 +4206,44 @@ export default function App() {
             </div>
           )}
 
+          {game.phase === 'PLACING_FREE_HIT' && game.placingFreeHit && isHumanTurn && (() => {
+            const targetSide = game.placingFreeHit.side;
+            const targetSideHasOpen = COORDS.some((c) => piecesAt(game, targetSide, c).length < 2);
+            const anySideHasOpen = SIDES.some((s) =>
+              COORDS.some((c) => piecesAt(game, s, c).length < 2),
+            );
+            return (
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-emerald-400 bg-[#0d281f] px-3 py-2 text-[12px] shadow-[0_0_16px_rgba(16,185,129,0.28)]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold text-emerald-200">
+                    👠 Free Hoe in Training ({game.placingFreeHit.pieceName}):{' '}
+                    {!anySideHasOpen
+                      ? 'Every square on the board is full (2/2).'
+                      : targetSideHasOpen
+                        ? `tap any glowing open square on ${targetSide} Side to place her (max 2 pieces per spot).`
+                        : `${targetSide} Side is completely full — tap any glowing open square on ANY side (max 2 pieces per spot).`}
+                  </span>
+                </div>
+                {!anySideHasOpen && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGame((prev) => {
+                        const d = cloneState(prev);
+                        d.placingFreeHit = null;
+                        enterPostMoveOrAdvance(d, d.players[activePlayer.id]);
+                        return d;
+                      })
+                    }
+                    className="rounded-[7px] border border-emerald-400/50 bg-[#153c2e] px-2.5 py-1 text-[11px] font-bold text-white"
+                  >
+                    Skip
+                  </button>
+                )}
+              </div>
+            );
+          })()}
+
           <div
             ref={boardViewportRef}
             className={`relative overflow-hidden rounded-xl ${boardShakeKey !== null ? 'board-shot-shake' : ''}`}
@@ -4046,6 +4263,16 @@ export default function App() {
                 selectedPiece={selectedPiece}
                 legalDests={legalDests}
                 isPositioningBg={game.phase === 'POSITIONING_BG'}
+                placingFreeHitSide={
+                  game.phase === 'PLACING_FREE_HIT' && game.placingFreeHit && isHumanTurn
+                    ? game.placingFreeHit.side
+                    : null
+                }
+                placingFreeHitAllowAnySide={
+                  game.phase === 'PLACING_FREE_HIT' && game.placingFreeHit && isHumanTurn
+                    ? !COORDS.some((c) => piecesAt(game, game.placingFreeHit!.side, c).length < 2)
+                    : false
+                }
                 hiddenPieceId={
                   flyingAnim?.pieceId ??
                   carBoarding?.pieceId ??
@@ -4344,41 +4571,139 @@ export default function App() {
         />
       )}
 
-      {/* Every-4th-Turn Periodic Job Payday Celebration */}
+      {/* Every-4th-Turn Periodic Job Payday Celebration — ONLY for my own Payday on my turn */}
       {!celebration &&
         !showNewGameDraft &&
         !resultPopup &&
         !bossConfrontation &&
+        hasMyPendingPayday &&
         game.pendingJobPayouts &&
         game.pendingJobPayouts.length > 0 &&
         (() => {
           const payouts = game.pendingJobPayouts;
           const totalPaid = payouts.reduce((sum, ev) => sum + ev.amount, 0);
-          const first = payouts[0];
-          const isRemoteOrCpu = first.isCpu || (Boolean(activeRoom) && first.playerId !== humanPlayer?.id);
           const finalCash = payouts[payouts.length - 1].newCash;
           return (
             <CelebrationModal
               variant="job"
-              title={isRemoteOrCpu ? `PAYDAY! ${first.playerName} Got Paid!` : 'PAYDAY! You Got Paid!'}
+              title="PAYDAY! You Got Paid!"
               subtitle="🎈 Turn Started — Periodic Job Cash In! 🎈"
               items={[
                 ...payouts.map((ev) =>
                   ev.turfCut
-                    ? `${ROLE_META[ev.role].icon} ${ev.playerName} · ${ev.pieceName} (${ev.side}): ${ev.jobLabel} → +$${ev.amount.toLocaleString()} (👑 15% Turf Cut -$${ev.turfCut.cutAmount.toLocaleString()} to ${ev.turfCut.ownerName})`
-                    : `${ROLE_META[ev.role].icon} ${ev.playerName} · ${ev.pieceName} (${ev.side}): ${ev.jobLabel} → +$${ev.amount.toLocaleString()}!`,
+                    ? `${ROLE_META[ev.role].icon} ${ev.pieceName} (${ev.side}): ${ev.jobLabel} → +$${ev.amount.toLocaleString()} (👑 15% Turf Cut -$${ev.turfCut.cutAmount.toLocaleString()} to ${ev.turfCut.ownerName})`
+                    : `${ROLE_META[ev.role].icon} ${ev.pieceName} (${ev.side}): ${ev.jobLabel} → +$${ev.amount.toLocaleString()}!`,
                 ),
                 `💵 Total Paid: +$${totalPaid.toLocaleString()} · New Cash: ${formatMoney(finalCash)}`,
               ]}
               accentColor="#4ade80"
-              buttonLabel={isRemoteOrCpu ? 'Awesome!' : 'Awesome! Keep Playing'}
-              autoCloseMs={isRemoteOrCpu ? 3800 : undefined}
+              buttonLabel="Awesome! Keep Playing"
               onContinue={() => {
                 setGame((prev) =>
                   prev.pendingJobPayouts ? { ...prev, pendingJobPayouts: null } : prev,
                 );
               }}
             />
+          );
+        })()}
+
+      {/* End-of-Round Standings Pop-up (1st through Last by Cash) */}
+      {!showIntro &&
+        !showNewGameDraft &&
+        !celebration &&
+        !resultPopup &&
+        !bossConfrontation &&
+        !shootout &&
+        !driveBy &&
+        !streetShowdown &&
+        !game.pendingMystery &&
+        !hasMyPendingPayday &&
+        roundStandingsPopup &&
+        (() => {
+          const ranked = [...game.players].sort((a, b) => {
+            if (b.cash !== a.cash) return b.cash - a.cash;
+            const aCount = playerPieces(game, a.id).length;
+            const bCount = playerPieces(game, b.id).length;
+            if (bCount !== aCount) return bCount - aCount;
+            return a.name.localeCompare(b.name);
+          });
+          const ordinal = (i: number) =>
+            i === 0 ? '🥇 1st' : i === 1 ? '🥈 2nd' : i === 2 ? '🥉 3rd' : `${i + 1}th`;
+
+          return (
+            <ModalDialog
+              zIndexClass="z-[95]"
+              title={`🏁 Round ${roundStandingsPopup.roundCompleted} Complete!`}
+              description={`Standings by cash heading into Round ${roundStandingsPopup.nextRound}:`}
+              onClose={() => setRoundStandingsPopup(null)}
+              actions={[
+                {
+                  label: `Start Round ${roundStandingsPopup.nextRound}`,
+                  variant: 'primary',
+                  onClick: () => setRoundStandingsPopup(null),
+                },
+              ]}
+            >
+              <div className="my-3 space-y-2">
+                {ranked.map((pl, idx) => {
+                  const isMe = activeRoom ? pl.id === humanPlayer?.id : !pl.isCpu;
+                  const crewCount = playerPieces(game, pl.id).length;
+                  return (
+                    <div
+                      key={pl.id}
+                      className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 ${
+                        idx === 0
+                          ? 'border-[#f5b942] bg-gradient-to-r from-[#2e230d] to-[#1b1915]'
+                          : isMe
+                            ? 'border-[#38bdf8]/70 bg-[#132235]'
+                            : 'border-[#2f3447] bg-[#1a1e2b]'
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className={`shrink-0 font-mono text-xs font-black ${
+                            idx === 0 ? 'text-[#fde047]' : 'text-[#cbd5e1]'
+                          }`}
+                        >
+                          {ordinal(idx)}
+                        </span>
+                        <span
+                          className="h-3 w-3 shrink-0 rounded-full"
+                          style={{ backgroundColor: pl.color }}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate font-display text-sm font-extrabold text-white">
+                              {shortPlayerName(pl)}
+                            </span>
+                            {isMe && (
+                              <span className="rounded bg-[#38bdf8]/20 px-1.5 py-0.5 text-[9px] font-black uppercase text-[#7dd3fc]">
+                                You
+                              </span>
+                            )}
+                            {pl.eliminated && (
+                              <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-black uppercase text-rose-300">
+                                Out
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] font-semibold text-[#98a0b8]">
+                            {crewCount} crew active
+                          </div>
+                        </div>
+                      </div>
+                      <div
+                        className={`shrink-0 font-mono text-sm font-black tabular-nums ${
+                          pl.cash < 0 ? 'text-rose-400' : idx === 0 ? 'text-[#fde047]' : 'text-emerald-300'
+                        }`}
+                      >
+                        {formatMoney(pl.cash)}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </ModalDialog>
           );
         })()}
 
@@ -4391,8 +4716,9 @@ export default function App() {
         !shootout &&
         !driveBy &&
         !streetShowdown &&
+        !roundStandingsPopup &&
         !game.pendingMystery &&
-        !(game.pendingJobPayouts && game.pendingJobPayouts.length > 0) &&
+        !hasMyPendingPayday &&
         turfShiftQueue.length > 0 &&
         (() => {
           const ev = turfShiftQueue[0];
@@ -4950,9 +5276,11 @@ export default function App() {
           onlineYourTurnCount={onlineYourTurnCount}
           savedGameMeta={latestSavedMeta}
           savedSlotCount={savedSlotCount}
+          skipIntroAnimation={skipIntroOnMenuReturn}
           onResumeGame={handleResumeGame}
           onLoadGame={() => setSaveSlotsModalTab('load')}
           onStartGame={() => {
+            setSkipIntroOnMenuReturn(false);
             setShowIntro(false);
             setShowNewGameDraft(true);
           }}
@@ -5223,10 +5551,11 @@ export default function App() {
         </ModalDialog>
       )}
 
-      {showCheckMoneyModal && (
+      {showCheckMoneyModal && humanPlayer && (
         <ModalDialog
-          title="💰 Player Cash Balances"
-          description="Current cash and wealth standings for all players in the game:"
+          title="💰 My Cash Balance"
+          description="Your current cash balance and active crew:"
+          onClose={() => setShowCheckMoneyModal(false)}
           actions={[
             {
               label: 'Close',
@@ -5235,76 +5564,65 @@ export default function App() {
             },
           ]}
         >
-          <div className="my-3 space-y-2">
-            {game.players.map((pl) => {
-              const isMe = activeRoom ? pl.id === humanPlayer?.id : !pl.isCpu;
+          <div className="my-3">
+            {(() => {
+              const pl = humanPlayer;
               const isCurrent = pl.id === (game.players[game.turnIndex]?.id ?? -1);
+              const plPieces = playerPieces(game, pl.id);
+              const bySide = SIDES.map((s) => ({
+                side: s,
+                count: plPieces.filter((pc) => pc.side === s).length,
+              })).filter((g) => g.count > 0);
               return (
-                <div
-                  key={pl.id}
-                  className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 ${
-                    isCurrent
-                      ? 'border-[#f5b942] bg-[#2c2211]'
-                      : 'border-[#2f3447] bg-[#1a1e2b]'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
+                <div className="flex items-center justify-between rounded-xl border border-[#f5b942] bg-[#2c2211] px-4 py-3.5">
+                  <div className="flex items-center gap-3">
                     <span
-                      className="h-3 w-3 rounded-full shrink-0"
+                      className="h-3.5 w-3.5 rounded-full shrink-0"
                       style={{ backgroundColor: pl.color }}
                     />
                     <div>
                       <div className="flex items-center gap-2">
-                        <span className="font-display font-extrabold text-white">
+                        <span className="font-display text-base font-extrabold text-white">
                           {pl.name}
                         </span>
-                        {isMe && shortPlayerName(pl).toLowerCase() !== 'you' && (
-                          <span className="rounded-full bg-[#38bdf8]/20 px-2 py-0.5 text-[9.5px] font-black uppercase text-[#7dd3fc]">
-                            You
-                          </span>
-                        )}
                         {isCurrent && (
                           <span className="rounded-full bg-[#f5b942]/20 px-2 py-0.5 text-[9.5px] font-black uppercase text-[#fde047]">
-                            Current Turn
+                            Your Turn
                           </span>
                         )}
                       </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-[#98a0b8]">
-                        {(() => {
-                          const plPieces = playerPieces(game, pl.id);
-                          const bySide = SIDES.map((s) => ({
-                            side: s,
-                            count: plPieces.filter((pc) => pc.side === s).length,
-                          })).filter((g) => g.count > 0);
-                          if (bySide.length === 0) {
-                            return <span>No active crew</span>;
-                          }
-                          return (
-                            <>
-                              <span>Crew ({plPieces.length}):</span>
-                              {bySide.map(({ side, count }) => {
-                                const acc = SIDE_ACCENT[side];
-                                return (
-                                  <span
-                                    key={side}
-                                    className={`rounded border px-1 py-0.5 font-mono text-[9.5px] font-bold leading-none ${acc.ring} ${acc.tint} ${acc.text}`}
-                                  >
-                                    {side} {count}
-                                  </span>
-                                );
-                              })}
-                            </>
-                          );
-                        })()}
+                      <div className="mt-1 flex flex-wrap items-center gap-1 text-[10.5px] text-[#cbd5e1]">
+                        {bySide.length === 0 ? (
+                          <span>No active crew</span>
+                        ) : (
+                          <>
+                            <span>Crew ({plPieces.length}):</span>
+                            {bySide.map(({ side, count }) => {
+                              const acc = SIDE_ACCENT[side];
+                              return (
+                                <span
+                                  key={side}
+                                  className={`rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-bold leading-none ${acc.ring} ${acc.tint} ${acc.text}`}
+                                >
+                                  {side} {count}
+                                </span>
+                              );
+                            })}
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
-                  <div className="font-mono text-base font-black tabular-nums text-[#fde047]">
+                  <div
+                    className={`font-mono text-xl font-black tabular-nums ${
+                      pl.cash < 0 ? 'text-rose-400' : 'text-[#fde047]'
+                    }`}
+                  >
                     {formatMoney(pl.cash)}
                   </div>
                 </div>
               );
-            })}
+            })()}
           </div>
         </ModalDialog>
       )}

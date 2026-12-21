@@ -15,7 +15,6 @@ export interface SideBoardTheme {
   tileCar: string;
   tileBgPos: string;
   tileTrailTo: string;
-  tileTrailFrom: string;
   tileSelected: string;
   coordTextClass: string;
   accentBarGradient: string;
@@ -36,17 +35,15 @@ export const SIDE_BOARD_THEMES: Record<Side, SideBoardTheme> = {
       'text-transparent bg-clip-text bg-gradient-to-r from-[#fef08a] via-[#ffffff] to-[#86efac] drop-shadow-[0_3px_8px_rgba(0,0,0,0.95)]',
     subtitleTextClass: 'text-[#fef08a]',
     tileIdle:
-      'border-[#fb923c]/70 border-b-[#ea580c] bg-[#1b0812]/44 hover:border-[#fde047] hover:bg-[#3a1222]/58 text-[#fff7ed]',
+      'border-black bg-[#1b0812]/44 hover:bg-[#3a1222]/58 text-[#fff7ed]',
     tileLegal:
-      'border-2 border-[#fde047] bg-[#6b3f0e]/78 cell-legal-pulse text-white',
+      'border-black ring-2 ring-inset ring-[#fde047] bg-[#6b3f0e]/78 cell-legal-pulse text-white',
     tileCar:
-      'border-2 border-[#38bdf8] bg-[#0e3a5c]/78 cell-car-pulse text-white',
+      'border-black ring-2 ring-inset ring-[#38bdf8] bg-[#0e3a5c]/78 cell-car-pulse text-white',
     tileBgPos:
-      'border-2 border-[#38bdf8]/90 bg-[#0e3654]/74 hover:border-[#fde047] text-white',
-    tileTrailTo: 'border-2 border-[#4ade80] bg-[#115e35]/76 text-white',
-    tileTrailFrom:
-      'border-2 border-dashed border-[#38bdf8]/90 bg-[#0f344f]/62 text-[#f3f5fa]',
-    tileSelected: 'border-2 border-[#fde047] bg-[#4c2414]/76 text-white',
+      'border-black ring-2 ring-inset ring-[#38bdf8]/90 bg-[#0e3654]/74 hover:ring-[#fde047] text-white',
+    tileTrailTo: 'border-black ring-2 ring-inset ring-[#4ade80] bg-[#115e35]/76 text-white',
+    tileSelected: 'border-black ring-2 ring-inset ring-[#fde047] bg-[#4c2414]/76 text-white',
     coordTextClass: 'text-[#fde68a]',
     accentBarGradient:
       'linear-gradient(90deg, #22c55e 0%, #fde047 35%, #f8fafc 55%, #ef4444 100%)',
@@ -65,17 +62,15 @@ export const SIDE_BOARD_THEMES: Record<Side, SideBoardTheme> = {
       'text-transparent bg-clip-text bg-gradient-to-r from-[#fef08a] via-[#fde047] to-[#7dd3fc] drop-shadow-[0_3px_8px_rgba(0,0,0,0.95)]',
     subtitleTextClass: 'text-[#fde68a]',
     tileIdle:
-      'border-[#fbbf24]/65 border-b-[#38bdf8]/85 bg-[#0f1636]/44 hover:border-[#fde047] hover:bg-[#1e275c]/58 text-[#fefce8]',
+      'border-black bg-[#0f1636]/44 hover:bg-[#1e275c]/58 text-[#fefce8]',
     tileLegal:
-      'border-2 border-[#fde047] bg-[#5c3d0c]/78 cell-legal-pulse text-white',
+      'border-black ring-2 ring-inset ring-[#fde047] bg-[#5c3d0c]/78 cell-legal-pulse text-white',
     tileCar:
-      'border-2 border-[#38bdf8] bg-[#0e3a5c]/78 cell-car-pulse text-white',
+      'border-black ring-2 ring-inset ring-[#38bdf8] bg-[#0e3a5c]/78 cell-car-pulse text-white',
     tileBgPos:
-      'border-2 border-[#38bdf8]/90 bg-[#0e3654]/74 hover:border-[#fde047] text-white',
-    tileTrailTo: 'border-2 border-[#4ade80] bg-[#115e35]/76 text-white',
-    tileTrailFrom:
-      'border-2 border-dashed border-[#38bdf8]/90 bg-[#0f344f]/62 text-[#f3f5fa]',
-    tileSelected: 'border-2 border-[#38bdf8] bg-[#1c2f63]/76 text-white',
+      'border-black ring-2 ring-inset ring-[#38bdf8]/90 bg-[#0e3654]/74 hover:ring-[#fde047] text-white',
+    tileTrailTo: 'border-black ring-2 ring-inset ring-[#4ade80] bg-[#115e35]/76 text-white',
+    tileSelected: 'border-black ring-2 ring-inset ring-[#38bdf8] bg-[#1c2f63]/76 text-white',
     coordTextClass: 'text-[#fde047]',
     accentBarGradient:
       'linear-gradient(90deg, #38bdf8 0%, #f472b6 48%, #fde047 100%)',
@@ -94,17 +89,15 @@ export const SIDE_BOARD_THEMES: Record<Side, SideBoardTheme> = {
       'text-transparent bg-clip-text bg-gradient-to-r from-[#6ee7b7] via-[#fef08a] to-[#fda4af] drop-shadow-[0_3px_8px_rgba(0,0,0,0.95)]',
     subtitleTextClass: 'text-[#a7f3d0]',
     tileIdle:
-      'border-[#34d399]/68 border-b-[#fb7185]/80 bg-[#08221b]/44 hover:border-[#6ee7b7] hover:bg-[#103b30]/58 text-[#ecfdf5]',
+      'border-black bg-[#08221b]/44 hover:bg-[#103b30]/58 text-[#ecfdf5]',
     tileLegal:
-      'border-2 border-[#fde047] bg-[#52460c]/78 cell-legal-pulse text-white',
+      'border-black ring-2 ring-inset ring-[#fde047] bg-[#52460c]/78 cell-legal-pulse text-white',
     tileCar:
-      'border-2 border-[#38bdf8] bg-[#0e3a5c]/78 cell-car-pulse text-white',
+      'border-black ring-2 ring-inset ring-[#38bdf8] bg-[#0e3a5c]/78 cell-car-pulse text-white',
     tileBgPos:
-      'border-2 border-[#38bdf8]/90 bg-[#0e3654]/74 hover:border-[#fde047] text-white',
-    tileTrailTo: 'border-2 border-[#4ade80] bg-[#115e35]/76 text-white',
-    tileTrailFrom:
-      'border-2 border-dashed border-[#38bdf8]/90 bg-[#0f344f]/62 text-[#f3f5fa]',
-    tileSelected: 'border-2 border-[#6ee7b7] bg-[#114436]/76 text-white',
+      'border-black ring-2 ring-inset ring-[#38bdf8]/90 bg-[#0e3654]/74 hover:ring-[#fde047] text-white',
+    tileTrailTo: 'border-black ring-2 ring-inset ring-[#4ade80] bg-[#115e35]/76 text-white',
+    tileSelected: 'border-black ring-2 ring-inset ring-[#6ee7b7] bg-[#114436]/76 text-white',
     coordTextClass: 'text-[#6ee7b7]',
     accentBarGradient:
       'linear-gradient(90deg, #10b981 0%, #fde047 50%, #fb7185 100%)',
@@ -123,17 +116,15 @@ export const SIDE_BOARD_THEMES: Record<Side, SideBoardTheme> = {
       'text-transparent bg-clip-text bg-gradient-to-r from-[#f0abfc] via-[#fde047] to-[#67e8f9] drop-shadow-[0_3px_8px_rgba(0,0,0,0.95)]',
     subtitleTextClass: 'text-[#f5d0fe]',
     tileIdle:
-      'border-[#e879f9]/68 border-b-[#38bdf8]/85 bg-[#200a36]/44 hover:border-[#f0abfc] hover:bg-[#38125c]/58 text-[#faf5ff]',
+      'border-black bg-[#200a36]/44 hover:bg-[#38125c]/58 text-[#faf5ff]',
     tileLegal:
-      'border-2 border-[#fde047] bg-[#5c3a0f]/78 cell-legal-pulse text-white',
+      'border-black ring-2 ring-inset ring-[#fde047] bg-[#5c3a0f]/78 cell-legal-pulse text-white',
     tileCar:
-      'border-2 border-[#38bdf8] bg-[#0e3a5c]/78 cell-car-pulse text-white',
+      'border-black ring-2 ring-inset ring-[#38bdf8] bg-[#0e3a5c]/78 cell-car-pulse text-white',
     tileBgPos:
-      'border-2 border-[#38bdf8]/90 bg-[#0e3654]/74 hover:border-[#fde047] text-white',
-    tileTrailTo: 'border-2 border-[#4ade80] bg-[#115e35]/76 text-white',
-    tileTrailFrom:
-      'border-2 border-dashed border-[#38bdf8]/90 bg-[#0f344f]/62 text-[#f3f5fa]',
-    tileSelected: 'border-2 border-[#f0abfc] bg-[#3f165c]/76 text-white',
+      'border-black ring-2 ring-inset ring-[#38bdf8]/90 bg-[#0e3654]/74 hover:ring-[#fde047] text-white',
+    tileTrailTo: 'border-black ring-2 ring-inset ring-[#4ade80] bg-[#115e35]/76 text-white',
+    tileSelected: 'border-black ring-2 ring-inset ring-[#f0abfc] bg-[#3f165c]/76 text-white',
     coordTextClass: 'text-[#67e8f9]',
     accentBarGradient:
       'linear-gradient(90deg, #e879f9 0%, #fde047 50%, #38bdf8 100%)',

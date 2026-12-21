@@ -21,6 +21,7 @@ export interface SavedGameMeta {
   playerCount: number;
   humanPlayerName: string;
   dateStr: string;
+  isAutoSave?: boolean;
 }
 
 export interface SaveGamePayload {
@@ -90,6 +91,10 @@ export function sanitizeGameForSave(game: GameState): GameState {
     }
   }
 
+  if (clone.phase === 'PLACING_FREE_HIT' && !clone.placingFreeHit) {
+    clone.phase = 'POST_MOVE';
+  }
+
   return clone;
 }
 
@@ -154,21 +159,96 @@ function repairLoadedPayload(rawPayload: unknown, slot: SaveSlotNumber): SaveGam
   };
 }
 
-/** One-time safe migration of old single-slot save into Slot 1 if Slot 1 is empty. */
+export const AUTO_SAVE_STORAGE_KEY = 'pimps_and_hoes_autosave_slot_v1';
+const AUTO_SAVE_SLOT_NUM_KEY = 'pimps_and_hoes_autosave_slot_num_v1';
+
+function readRawSlot(slot: SaveSlotNumber): SaveGamePayload | null {
+  try {
+    const raw = localStorage.getItem(slotStorageKey(slot));
+    if (!raw) return null;
+    return repairLoadedPayload(JSON.parse(raw), slot);
+  } catch {
+    return null;
+  }
+}
+
+function getAutoSaveSlotNumber(): SaveSlotNumber | null {
+  try {
+    const raw = localStorage.getItem(AUTO_SAVE_SLOT_NUM_KEY);
+    if (raw === '1' || raw === '2' || raw === '3') {
+      return Number(raw) as SaveSlotNumber;
+    }
+  } catch {
+    // ignore
+  }
+  // Fallback: detect any slot currently flagged as auto-save
+  for (const slot of SAVE_SLOT_NUMBERS) {
+    const existing = readRawSlot(slot);
+    if (existing?.meta?.isAutoSave) return slot;
+  }
+  return null;
+}
+
+function setAutoSaveSlotNumber(slot: SaveSlotNumber | null): void {
+  try {
+    if (slot === null) localStorage.removeItem(AUTO_SAVE_SLOT_NUM_KEY);
+    else localStorage.setItem(AUTO_SAVE_SLOT_NUM_KEY, String(slot));
+  } catch {
+    // ignore
+  }
+}
+
+function pickAutoSaveTargetSlot(): SaveSlotNumber | null {
+  const designated = getAutoSaveSlotNumber();
+  if (designated !== null) {
+    const existing = readRawSlot(designated);
+    if (!existing || existing.meta?.isAutoSave) {
+      return designated;
+    }
+  }
+  for (const slot of SAVE_SLOT_NUMBERS) {
+    if (!localStorage.getItem(slotStorageKey(slot))) {
+      return slot;
+    }
+  }
+  return null;
+}
+
+/** One-time safe migration of old single-slot save and legacy separate auto-save into Slots 1-3. */
 function migrateLegacySaveIfNeeded(): void {
   try {
     const legacyRaw = localStorage.getItem(LEGACY_SAVE_GAME_KEY);
-    if (!legacyRaw) return;
-    const slot1Key = slotStorageKey(1);
-    if (!localStorage.getItem(slot1Key)) {
-      const parsed = JSON.parse(legacyRaw);
-      const repaired = repairLoadedPayload(parsed, 1);
-      if (repaired) {
-        repaired.meta.slotName = repaired.meta.slotName || 'Saved Game 1';
-        localStorage.setItem(slot1Key, JSON.stringify(repaired));
+    if (legacyRaw) {
+      const slot1Key = slotStorageKey(1);
+      if (!localStorage.getItem(slot1Key)) {
+        const parsed = JSON.parse(legacyRaw);
+        const repaired = repairLoadedPayload(parsed, 1);
+        if (repaired) {
+          repaired.meta.slotName = repaired.meta.slotName || 'Saved Game 1';
+          repaired.meta.isAutoSave = false;
+          localStorage.setItem(slot1Key, JSON.stringify(repaired));
+        }
+      }
+      localStorage.removeItem(LEGACY_SAVE_GAME_KEY);
+    }
+
+    const legacyAutoRaw = localStorage.getItem(AUTO_SAVE_STORAGE_KEY);
+    if (legacyAutoRaw) {
+      const targetSlot = pickAutoSaveTargetSlot();
+      if (targetSlot !== null) {
+        const parsed = JSON.parse(legacyAutoRaw);
+        const repaired = repairLoadedPayload(parsed, targetSlot);
+        if (repaired) {
+          repaired.slot = targetSlot;
+          repaired.meta.slot = targetSlot;
+          repaired.meta.isAutoSave = true;
+          repaired.meta.slotName = repaired.meta.slotName || `Auto-Save · Rd ${repaired.game.round}`;
+          localStorage.setItem(slotStorageKey(targetSlot), JSON.stringify(repaired));
+          setAutoSaveSlotNumber(targetSlot);
+          localStorage.removeItem(AUTO_SAVE_STORAGE_KEY);
+        }
       }
     }
-    localStorage.removeItem(LEGACY_SAVE_GAME_KEY);
   } catch {
     // ignore migration errors
   }
@@ -184,6 +264,7 @@ export function saveGameToSlot(
     migrateLegacySaveIfNeeded();
     const sanitized = sanitizeGameForSave(game);
     const meta = extractSaveMeta(game, slot, slotName);
+    meta.isAutoSave = false;
     const payload: SaveGamePayload = {
       version: 2,
       slot,
@@ -193,6 +274,9 @@ export function saveGameToSlot(
       meta,
     };
     localStorage.setItem(slotStorageKey(slot), JSON.stringify(payload));
+    if (getAutoSaveSlotNumber() === slot) {
+      setAutoSaveSlotNumber(null);
+    }
     return meta;
   } catch (err) {
     console.error(`Failed to save game to slot ${slot}`, err);
@@ -203,17 +287,12 @@ export function saveGameToSlot(
 export function loadGameFromSlot(slot: SaveSlotNumber): SaveGamePayload | null {
   try {
     migrateLegacySaveIfNeeded();
-    const raw = localStorage.getItem(slotStorageKey(slot));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return repairLoadedPayload(parsed, slot);
+    return readRawSlot(slot);
   } catch (err) {
     console.error(`Failed to load game from slot ${slot}`, err);
     return null;
   }
 }
-
-export const AUTO_SAVE_STORAGE_KEY = 'pimps_and_hoes_autosave_slot_v1';
 
 export function saveAutoSaveGame(
   game: GameState,
@@ -222,17 +301,26 @@ export function saveAutoSaveGame(
   try {
     migrateLegacySaveIfNeeded();
     const sanitized = sanitizeGameForSave(game);
-    const meta = extractSaveMeta(game, 1, 'Auto-Save');
-    meta.slotName = `Auto-Save · Rd ${game.round}`;
+    const targetSlot = pickAutoSaveTargetSlot();
+    const slotForMeta: SaveSlotNumber = targetSlot ?? 1;
+    const meta = extractSaveMeta(game, slotForMeta, `Auto-Save · Rd ${game.round}`);
+    meta.isAutoSave = true;
     const payload: SaveGamePayload = {
       version: 2,
-      slot: 1,
+      slot: slotForMeta,
       savedAt: meta.savedAt,
       game: sanitized,
       aiCount,
       meta,
     };
-    localStorage.setItem(AUTO_SAVE_STORAGE_KEY, JSON.stringify(payload));
+    if (targetSlot !== null) {
+      localStorage.setItem(slotStorageKey(targetSlot), JSON.stringify(payload));
+      setAutoSaveSlotNumber(targetSlot);
+      localStorage.removeItem(AUTO_SAVE_STORAGE_KEY);
+    } else {
+      // All 3 slots hold manual saves; keep fallback auto-save without overwriting manual data
+      localStorage.setItem(AUTO_SAVE_STORAGE_KEY, JSON.stringify(payload));
+    }
     return meta;
   } catch (err) {
     console.error('Failed to auto-save game', err);
@@ -243,10 +331,17 @@ export function saveAutoSaveGame(
 export function loadAutoSaveGame(): SaveGamePayload | null {
   try {
     migrateLegacySaveIfNeeded();
+    const slot = getAutoSaveSlotNumber();
+    if (slot !== null) {
+      const fromSlot = readRawSlot(slot);
+      if (fromSlot?.meta?.isAutoSave) return fromSlot;
+    }
     const raw = localStorage.getItem(AUTO_SAVE_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    return repairLoadedPayload(parsed, 1);
+    const repaired = repairLoadedPayload(parsed, 1);
+    if (repaired) repaired.meta.isAutoSave = true;
+    return repaired;
   } catch (err) {
     console.error('Failed to load auto-save game', err);
     return null;
@@ -277,6 +372,9 @@ export function loadLatestSavedGame(): SaveGamePayload | null {
 export function deleteSaveSlot(slot: SaveSlotNumber): void {
   try {
     localStorage.removeItem(slotStorageKey(slot));
+    if (getAutoSaveSlotNumber() === slot) {
+      setAutoSaveSlotNumber(null);
+    }
   } catch {
     // ignore
   }

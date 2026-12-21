@@ -160,6 +160,7 @@ export type GamePhase =
   | 'ANIMATING'
   | 'AWAITING_CHOICE'
   | 'POSITIONING_BG'
+  | 'PLACING_FREE_HIT'
   | 'POST_MOVE'
   | 'GAME_OVER';
 
@@ -168,6 +169,12 @@ export interface PositioningBgState {
   side: Side;
   bgIds: number[];
   selectedBgId: number;
+}
+
+export interface PlacingFreeHitState {
+  playerId: number;
+  side: Side;
+  pieceName: string;
 }
 
 export interface PendingMysteryState {
@@ -223,6 +230,7 @@ export interface GameState {
   revealed: RevealedMap;
   modal: PendingModal | null;
   positioningBg: PositioningBgState | null;
+  placingFreeHit?: PlacingFreeHitState | null;
   pendingMystery?: PendingMysteryState | null;
   pendingJobPayouts?: PeriodicPayoutEvent[] | null;
   activeTaxiPieceId?: number | null;
