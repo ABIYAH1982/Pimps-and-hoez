@@ -1,5 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Volume2, VolumeX } from 'lucide-react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import { Bell, BellRing, Users, Volume2, VolumeX, Wifi } from 'lucide-react';
+import { auth } from './firebase';
 import { BloodSplatOverlay } from './components/BloodSplatOverlay';
 import { BoardQuadrants } from './components/BoardQuadrants';
 import { BOSS_CONFRONTATION_TIMINGS, BossConfrontation } from './components/BossConfrontation';
@@ -12,6 +14,9 @@ import { CarRideCharacterModal, CarRideSideModal } from './components/CarRideMod
 import { CardDeckStage } from './components/CardDeckStage';
 import { CelebrationModal } from './components/CelebrationModal';
 import { CharacterCustomizerModal } from './components/CharacterCustomizerModal';
+import { DriveByModal } from './components/DriveByModal';
+import { DriveByOverlay } from './components/DriveByOverlay';
+import type { DriveByData, DriveByTargetSnap } from './components/DriveByOverlay';
 import { FlyingPiece } from './components/FlyingPiece';
 import { GameOverModal } from './components/GameOverModal';
 import { IntroSplashScreen } from './components/IntroSplashScreen';
@@ -19,23 +24,41 @@ import { ModalDialog } from './components/ModalDialog';
 import { MysteryCardsModal } from './components/MysteryCardsModal';
 import { NewGameDraftModal } from './components/NewGameDraftModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { OnlineMultiplayerModal } from './components/OnlineMultiplayerModal';
 import { PiecePickerModal } from './components/PiecePickerModal';
 import { PIMP_MOBILE_STYLES, PimpMobileCar } from './components/PimpMobileCar';
-import { PWAInstallButton } from './components/PWAInstallButton';
+import { PWAInstallButton, ShareAppButton } from './components/PWAInstallButton';
+import { useTurnNotifications } from './hooks/useTurnNotifications';
+import {
+  clearInviteRoomFromUrl,
+  getInviteRoomFromUrl,
+  hostStartOnlineMatchWithDraft,
+  hydrateGameFromFirestore,
+  sanitizeGameForFirestore,
+  subscribeToMyOnlineRooms,
+  subscribeToOnlineRoom,
+  syncOnlineGameState,
+  type OnlineGameRoom,
+} from './game/multiplayer';
 import { ShootOutsiderModal } from './components/ShootOutsiderModal';
 import { ShootoutOverlay } from './components/ShootoutOverlay';
 import type { ShootoutData } from './components/ShootoutOverlay';
 import { StreetShowdownOverlay } from './components/StreetShowdownOverlay';
 import type { StreetShowdownData } from './components/StreetShowdownOverlay';
 import { SaveSlotsModal } from './components/SaveSlotsModal';
+import { TaxiRideCharacterModal, TaxiRideSideModal } from './components/TakeCabModal';
 import { TurfRadarModal } from './components/TurfRadarModal';
 import { UpgradePieceModal } from './components/UpgradePieceModal';
 import {
   countSavedSlots,
   deleteSaveSlot,
   getAllSavedSlotMetas,
+  getAutoSaveMeta,
   getLatestSavedSlotMeta,
+  loadAutoSaveGame,
   loadGameFromSlot,
+  loadLatestSavedGame,
+  saveAutoSaveGame,
   saveGameToSlot,
 } from './game/saveGame';
 import type { SaveSlotNumber, SaveSlotsMetaMap } from './game/saveGame';
@@ -45,8 +68,8 @@ const PieceArtPreviewModal = lazy(() =>
 );
 import {
   GAME_CONFIG,
-  GUN_COST,
   ROLE_META,
+  canRoleUseGun,
   getBuyCost,
   getUpgradeCost,
 } from './game/config';
@@ -55,11 +78,17 @@ import type { CarCustomization, PieceCustomization } from './game/customization'
 import {
   advanceToNextTurn,
   applyCashDelta,
+  applyTurfEarningsCut,
+  applyTurfTakeoverTransfer,
+  bookTaxiRideForPlayer,
+  buyAk47ForPlayer,
   buyBulletAndShootTarget,
-  buyBulletForPiece,
+  buyBulletAndShootTargets,
+  buyBulletForPlayer,
   buyCarForPlayer,
-  buyGunForPiece,
+  buyGunForPlayer,
   buyPieceForPlayer,
+  cancelTaxiRideForPlayer,
   checkWinner,
   chooseBestCpuMove,
   cloneState,
@@ -68,17 +97,23 @@ import {
   currentPlayer,
   drawCardIntoState,
   enterPostMoveOrAdvance,
+  executeDriveByForPlayer,
   findAdjacentEvictionCoord,
+  forfeitJobsForPieceOnSide,
   getAllActiveJobsForPlayer,
   getCarDestinations,
+  getDriveByAvailability,
   getLegalDestinations,
   getShootableTargetsForPiece,
+  getSquadArmory,
   hasAnyCarMoveForPlayer,
   hasAnyLegalMoveForPlayer,
+  hasAnyTaxiMoveForPiece,
   playerPieces,
   resolveOutcomeOnSquare,
   runCpuPreDraw,
   shortPlayerName,
+  syncLegacySquadArmory,
   updateCarCustomForPlayer,
   updatePieceLookForPlayer,
   upgradePieceForPlayer,
@@ -86,9 +121,10 @@ import {
 import type { OutcomeFollowup } from './game/engine';
 import { getNextBossLine, isCrewLossRole } from './game/bossLines';
 import { getNextDeathLine, getNextSurviveHitLine } from './game/deathLines';
+import { pickDriveByLaughLine, pickDriveByVictimLines } from './game/driveByLines';
 import { getMysteryDeckEdition, shuffleMysteryCardsForVisit } from './game/mysteryOutcomes';
 import { CREW_THEME_META, getPieceArtMeta, getPieceArtwork } from './game/pieceArt';
-import { checkTurfTollEvent } from './game/turf';
+import { checkTurfTollEvent, getCityTurfDominance, TURF_TOLL_RATES } from './game/turf';
 import { setMuted, sfx, subscribeShotEffect } from './game/sound';
 import type {
   Coord,
@@ -141,6 +177,18 @@ interface TileResultPopup {
   onDone: () => void;
 }
 
+interface TurfShiftPopup {
+  side: Side;
+  newOwnerName: string;
+  newOwnerColor: string;
+  newOwnerIsCpu: boolean;
+  prevOwnerName: string | null;
+  prevOwnerIsCpu: boolean;
+  takeoverPaidAmount: number;
+  crewCount: number;
+  tollAmount: number;
+}
+
 export default function App() {
   const [aiCount, setAiCount] = useState<number>(3);
   const [game, setGame] = useState<GameState>(() => createInitialGame('East', 3));
@@ -151,19 +199,24 @@ export default function App() {
   const [showNewGameDraft, setShowNewGameDraft] = useState(true);
   const [showBuyModal, setShowBuyModal] = useState(false);
   const [showShootModal, setShowShootModal] = useState(false);
+  const [showDriveByModal, setShowDriveByModal] = useState(false);
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
   const [showPiecePicker, setShowPiecePicker] = useState(false);
   const [usingCar, setUsingCar] = useState(false);
   const [ridingCarPieceId, setRidingCarPieceId] = useState<number | null>(null);
   const [showCarRideCharModal, setShowCarRideCharModal] = useState(false);
   const [showCarRideSideModal, setShowCarRideSideModal] = useState(false);
+  const [showTaxiCharModal, setShowTaxiCharModal] = useState(false);
+  const [showTaxiSideModal, setShowTaxiSideModal] = useState(false);
   const [carBoarding, setCarBoarding] = useState<CarBoardingData | null>(null);
   const [slotMetas, setSlotMetas] = useState<SaveSlotsMetaMap>(() => getAllSavedSlotMetas());
   const [saveFeedback, setSaveFeedback] = useState<boolean>(false);
   const [saveToast, setSaveToast] = useState<{ message: string; tone: 'success' | 'info' } | null>(null);
   const [saveSlotsModalTab, setSaveSlotsModalTab] = useState<'save' | 'load' | null>(null);
   const [showCheckMoneyModal, setShowCheckMoneyModal] = useState<boolean>(false);
+  const [showMyJobsModal, setShowMyJobsModal] = useState<boolean>(false);
   const [showTurfRadar, setShowTurfRadar] = useState<boolean>(false);
+  const [showActivePiecesModal, setShowActivePiecesModal] = useState<boolean>(false);
   const [streetShowdown, setStreetShowdown] = useState<StreetShowdownData | null>(null);
   const [charCustomizer, setCharCustomizer] = useState<
     | { mode: 'buy'; role: 'HIT' | 'BG' | 'Pimp'; side: Side; cost: number }
@@ -172,6 +225,7 @@ export default function App() {
   >(null);
   const [carCustomizerMode, setCarCustomizerMode] = useState<'buy' | 'edit' | null>(null);
   const [celebration, setCelebration] = useState<CelebrationState | null>(null);
+  const [turfShiftQueue, setTurfShiftQueue] = useState<TurfShiftPopup[]>([]);
   const [aiDrawPrompt, setAiDrawPrompt] = useState<AiDrawPrompt | null>(null);
   const [resultPopup, setResultPopup] = useState<TileResultPopup | null>(null);
   const [flyingAnim, setFlyingAnim] = useState<
@@ -188,6 +242,10 @@ export default function App() {
     data: ShootoutData;
     onFinish: () => void;
   } | null>(null);
+  const [driveBy, setDriveBy] = useState<{
+    data: DriveByData;
+    onFinish: () => void;
+  } | null>(null);
   const [boardShakeKey, setBoardShakeKey] = useState<number | null>(null);
   const [bloodSplatKey, setBloodSplatKey] = useState<number | null>(null);
   const [boardCamera, setBoardCamera] = useState<{
@@ -196,6 +254,17 @@ export default function App() {
     scale: number;
     transitionMs: number;
   }>({ tx: 0, ty: 0, scale: 1, transitionMs: 560 });
+
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [myOnlineRooms, setMyOnlineRooms] = useState<OnlineGameRoom[]>([]);
+  const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
+  const [activeRoom, setActiveRoom] = useState<OnlineGameRoom | null>(null);
+  const [showOnlineModal, setShowOnlineModal] = useState(false);
+  const [onlineDraftRoom, setOnlineDraftRoom] = useState<OnlineGameRoom | null>(null);
+  const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(() =>
+    getInviteRoomFromUrl(),
+  );
 
   const cellRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
   const boardViewportRef = useRef<HTMLDivElement | null>(null);
@@ -210,7 +279,47 @@ export default function App() {
   const gameRef = useRef<GameState>(game);
   const aiTurnStartedKeyRef = useRef<string | null>(null);
   const humanTurnScrollKeyRef = useRef<string | null>(null);
+  const lastAutoSaveKeyRef = useRef<string | null>(null);
+  const onlineRoomRef = useRef<OnlineGameRoom | null>(null);
+  const lastSyncedSeqRef = useRef<number>(-1);
+  const isApplyingRemoteRef = useRef<boolean>(false);
+  const suppressRemoteTurfTransferRef = useRef<boolean>(false);
+  const syncPromiseRef = useRef<Promise<void>>(Promise.resolve());
+  const lastOutgoingFingerprintRef = useRef<string>('');
+  const seenRoomEventSeqRef = useRef<Map<string, number>>(new Map());
+  const roomsListSeededRef = useRef<boolean>(false);
+  const isHumanTurnRef = useRef<boolean>(true);
+  const prevTurfOwnersRef = useRef<
+    Record<Side, { id: number; name: string; color: string; isCpu: boolean } | null>
+  >({
+    North: null,
+    East: null,
+    South: null,
+    West: null,
+  });
+  const lastTurfOwnerBySideRef = useRef<
+    Record<Side, { id: number; name: string; color: string; isCpu: boolean } | null>
+  >({
+    North: null,
+    East: null,
+    South: null,
+    West: null,
+  });
+  const skipNextTurfPopupRef = useRef<boolean>(true);
   gameRef.current = game;
+  onlineRoomRef.current = activeRoom;
+
+  const isMyOnlineTurnNow = Boolean(
+    activeRoom &&
+      activeRoom.status === 'active' &&
+      authUser &&
+      activeRoom.turnUid === authUser.uid,
+  );
+  const {
+    permission: notificationPermission,
+    requestPermission: requestNotificationPermission,
+    sendNotification: sendTurnNotification,
+  } = useTurnNotifications(isMyOnlineTurnNow, activeRoom?.name);
 
   const triggerToast = useCallback((message: string, tone: 'success' | 'info' = 'success') => {
     setSaveToast({ message, tone });
@@ -218,6 +327,104 @@ export default function App() {
       setSaveToast((current) => (current?.message === message ? null : current));
     }, 3200);
   }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setAuthUser(u);
+      setAuthReady(true);
+      if (!u) {
+        setMyOnlineRooms([]);
+        setActiveRoomId(null);
+        setActiveRoom(null);
+        roomsListSeededRef.current = false;
+        seenRoomEventSeqRef.current.clear();
+      }
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !authUser) return;
+    const uid = authUser.uid;
+    return subscribeToMyOnlineRooms(uid, (rooms) => {
+      setMyOnlineRooms(rooms);
+
+      // Avoid blasting notifications for old events on initial page load
+      if (!roomsListSeededRef.current) {
+        roomsListSeededRef.current = true;
+        for (const r of rooms) {
+          if (r.lastEvent) seenRoomEventSeqRef.current.set(r.roomId, r.lastEvent.seq);
+        }
+        return;
+      }
+
+      for (const r of rooms) {
+        const ev = r.lastEvent;
+        if (!ev) continue;
+        const prevSeq = seenRoomEventSeqRef.current.get(r.roomId) ?? -1;
+        if (ev.seq <= prevSeq) continue;
+        seenRoomEventSeqRef.current.set(r.roomId, ev.seq);
+
+        if (ev.actorUid === uid || r.status !== 'active') continue;
+
+        if (r.turnUid === uid) {
+          sfx.jobHooray();
+          triggerToast(`🔔 Your turn in "${r.name}"! (${ev.actorName} moved)`);
+          void sendTurnNotification({
+            title: `🔔 Your Turn! · ${r.name}`,
+            body: `${ev.actorName}: ${ev.message}`,
+            tag: `turn-${r.roomId}`,
+          });
+        } else if (typeof document !== 'undefined' && document.hidden) {
+          void sendTurnNotification({
+            title: `${r.name} — Move Update`,
+            body: `${ev.actorName}: ${ev.message}`,
+            tag: `move-${r.roomId}`,
+          });
+        }
+      }
+    });
+  }, [authReady, authUser, sendTurnNotification, triggerToast]);
+
+  useEffect(() => {
+    if (!authReady || !authUser || !activeRoomId) return;
+    const unsub = subscribeToOnlineRoom(activeRoomId, (room) => {
+      if (!room) {
+        setActiveRoom(null);
+        setActiveRoomId(null);
+        triggerToast('Online room was closed by the host.', 'info');
+        return;
+      }
+      setActiveRoom(room);
+
+      if ((room.status === 'active' || room.status === 'finished') && room.gameState) {
+        if (room.stateSeq !== lastSyncedSeqRef.current) {
+          const isInitialRoomLoad = lastSyncedSeqRef.current === -1;
+          lastSyncedSeqRef.current = room.stateSeq;
+          isApplyingRemoteRef.current = true;
+          suppressRemoteTurfTransferRef.current = true;
+          if (isInitialRoomLoad) {
+            skipNextTurfPopupRef.current = true;
+          }
+          const hydrated = hydrateGameFromFirestore(room.gameState);
+          lastOutgoingFingerprintRef.current = JSON.stringify(sanitizeGameForFirestore(hydrated));
+
+          setShowIntro(false);
+          setShowNewGameDraft(false);
+          setShowBuyModal(false);
+          setShowShootModal(false);
+          setShowDriveByModal(false);
+          setShowUpgradeModal(false);
+          setShowPiecePicker(false);
+          setShowCarRideSideModal(false);
+          setShowTaxiSideModal(false);
+          setShowOnlineModal((wasOpen) => (room.status === 'active' && isInitialRoomLoad ? false : wasOpen));
+          setGame(hydrated);
+        }
+      }
+    });
+    return unsub;
+  }, [activeRoomId, authReady, authUser, triggerToast]);
 
   useEffect(() => {
     const unsubscribe = subscribeShotEffect(() => {
@@ -237,6 +444,144 @@ export default function App() {
       }
     };
   }, []);
+
+  // Ensure initial auto-save exists if the device has no saved game yet
+  useEffect(() => {
+    if (!loadLatestSavedGame()) {
+      saveAutoSaveGame(game, aiCount);
+      setSlotMetas(getAllSavedSlotMetas());
+    }
+  }, []); // Run once on mount
+
+  // Auto-save after every turn transition
+  useEffect(() => {
+    // Only auto-save local games (online rooms sync authoritative state via Firestore)
+    if (activeRoom || game.phase === 'GAME_OVER') return;
+    if (game.phase !== 'NEED_DRAW') return;
+
+    const activeP = game.players[game.turnIndex];
+    if (!activeP) return;
+
+    const turnKey = `r${game.round}-t${game.turn}-idx${game.turnIndex}-p${activeP.turnsTaken}-d${game.deck?.length ?? 0}`;
+    if (lastAutoSaveKeyRef.current === turnKey) return;
+    lastAutoSaveKeyRef.current = turnKey;
+
+    saveAutoSaveGame(game, aiCount);
+    setSlotMetas(getAllSavedSlotMetas());
+  }, [game, aiCount, activeRoom]);
+
+  // Detect anytime a side's turf dominance shifts to a new owner (takeover or first lock-down)
+  useEffect(() => {
+    const cityDom = getCityTurfDominance(game.pieces, game.players);
+    const snapshot = {
+      North: cityDom.North.owner
+        ? {
+            id: cityDom.North.owner.id,
+            name: shortPlayerName(cityDom.North.owner),
+            color: cityDom.North.owner.color,
+            isCpu: cityDom.North.owner.isCpu,
+          }
+        : null,
+      East: cityDom.East.owner
+        ? {
+            id: cityDom.East.owner.id,
+            name: shortPlayerName(cityDom.East.owner),
+            color: cityDom.East.owner.color,
+            isCpu: cityDom.East.owner.isCpu,
+          }
+        : null,
+      South: cityDom.South.owner
+        ? {
+            id: cityDom.South.owner.id,
+            name: shortPlayerName(cityDom.South.owner),
+            color: cityDom.South.owner.color,
+            isCpu: cityDom.South.owner.isCpu,
+          }
+        : null,
+      West: cityDom.West.owner
+        ? {
+            id: cityDom.West.owner.id,
+            name: shortPlayerName(cityDom.West.owner),
+            color: cityDom.West.owner.color,
+            isCpu: cityDom.West.owner.isCpu,
+          }
+        : null,
+    };
+
+    if (showIntro || showNewGameDraft || skipNextTurfPopupRef.current) {
+      prevTurfOwnersRef.current = snapshot;
+      lastTurfOwnerBySideRef.current = { ...snapshot };
+      skipNextTurfPopupRef.current = false;
+      return;
+    }
+
+    // Clear any stale last-owner reference if that player has been eliminated
+    for (const s of ['North', 'East', 'South', 'West'] as const) {
+      const remembered = lastTurfOwnerBySideRef.current[s];
+      if (remembered && game.players[remembered.id]?.eliminated) {
+        lastTurfOwnerBySideRef.current[s] = null;
+      }
+    }
+
+    const shifts: TurfShiftPopup[] = [];
+    const takeoverTransfers: Array<{ side: Side; prevOwnerId: number; newOwnerId: number }> = [];
+
+    for (const s of ['North', 'East', 'South', 'West'] as const) {
+      const curr = snapshot[s];
+      const prev = prevTurfOwnersRef.current[s];
+      if (curr && curr.id !== prev?.id) {
+        const displaced = lastTurfOwnerBySideRef.current[s];
+        const displacedAlive =
+          displaced &&
+          displaced.id !== curr.id &&
+          !game.players[displaced.id]?.eliminated &&
+          !game.players[curr.id]?.eliminated;
+
+        const paidAmount = displacedAlive ? cityDom[s].tollAmount : 0;
+        if (displacedAlive && displaced && game.phase !== 'GAME_OVER') {
+          takeoverTransfers.push({
+            side: s,
+            prevOwnerId: displaced.id,
+            newOwnerId: curr.id,
+          });
+        }
+
+        shifts.push({
+          side: s,
+          newOwnerName: curr.name,
+          newOwnerColor: curr.color,
+          newOwnerIsCpu: curr.isCpu,
+          prevOwnerName: displaced && displaced.id !== curr.id ? displaced.name : null,
+          prevOwnerIsCpu: displaced && displaced.id !== curr.id ? displaced.isCpu : true,
+          takeoverPaidAmount: paidAmount,
+          crewCount: cityDom[s].crewCount,
+          tollAmount: cityDom[s].tollAmount,
+        });
+
+        lastTurfOwnerBySideRef.current[s] = curr;
+      }
+    }
+
+    prevTurfOwnersRef.current = snapshot;
+
+    const shouldSkipLocalTransfer = suppressRemoteTurfTransferRef.current;
+    suppressRemoteTurfTransferRef.current = false;
+
+    if (!shouldSkipLocalTransfer && takeoverTransfers.length > 0 && game.phase !== 'GAME_OVER') {
+      setGame((prevState) => {
+        if (prevState.phase === 'GAME_OVER') return prevState;
+        const d = cloneState(prevState);
+        for (const tf of takeoverTransfers) {
+          applyTurfTakeoverTransfer(d, tf.prevOwnerId, tf.newOwnerId, tf.side);
+        }
+        return d;
+      });
+    }
+
+    if (shifts.length > 0) {
+      setTurfShiftQueue((q) => [...q, ...shifts]);
+    }
+  }, [game.pieces, game.players, game.phase, showIntro, showNewGameDraft]);
 
   const cancelScroll = useCallback((invokeDone = false) => {
     if (scrollRafRef.current !== null) {
@@ -397,12 +742,6 @@ export default function App() {
     scrollToDrawCard(550);
   }, [scrollToDrawCard]);
 
-  const scrollToYourPieces = useCallback(() => {
-    userScrolledDuringAiTurnRef.current = false;
-    const el = document.getElementById('your-pieces');
-    smoothScrollToEl(el, 550, 112);
-  }, [smoothScrollToEl]);
-
   const scrollToQuadrant = useCallback(
     (side: Side, durationMs = 550, onDone?: () => void, opts?: { aiAuto?: boolean }) => {
       if (opts?.aiAuto && userScrolledDuringAiTurnRef.current) {
@@ -420,15 +759,55 @@ export default function App() {
       const elTopAbs = window.scrollY + elRect.top;
       const elCenterAbs = elTopAbs + elRect.height / 2;
 
-      const bottomReserve = 58;
+      const bottomReserve = 96;
       const safeHeight = Math.max(200, window.innerHeight - headerHeight - bottomReserve);
       const safeCenterY = headerHeight + safeHeight / 2;
       const desiredY = elCenterAbs - safeCenterY;
+      // Only clamp to keep the header banner visible when the entire quadrant fits inside the safe viewport.
+      // For tall quadrants (e.g. West with jobs on mobile/laptop screens), avoid pushing row D behind the bottom bar.
       const maxScrollKeepingTopVisible = elTopAbs - (headerHeight + 6);
+      const targetY =
+        elRect.height <= safeHeight ? Math.min(desiredY, maxScrollKeepingTopVisible) : desiredY;
 
-      smoothScrollToY(Math.min(desiredY, maxScrollKeepingTopVisible), durationMs, onDone, opts);
+      smoothScrollToY(targetY, durationMs, onDone, opts);
     },
     [cancelScroll, smoothScrollToY],
+  );
+
+  const scrollToCell = useCallback(
+    (
+      side: Side,
+      coord: Coord,
+      durationMs = 420,
+      onDone?: () => void,
+      opts?: { aiAuto?: boolean },
+    ) => {
+      if (opts?.aiAuto && userScrolledDuringAiTurnRef.current) {
+        if (onDone) onDone();
+        return;
+      }
+      const el = cellRefs.current.get(`${side}:${coord}`);
+      if (!el) {
+        scrollToQuadrant(side, durationMs, onDone, opts);
+        return;
+      }
+      const headerHeight = headerRef.current?.getBoundingClientRect().height ?? 92;
+      const bottomReserve = 104;
+      const topClearance = headerHeight + 18;
+      const bottomLimit = window.innerHeight - bottomReserve;
+      const rect = el.getBoundingClientRect();
+
+      // Already comfortably visible (with room for Boss head/pedestal and floating bottom bar)
+      if (rect.top >= topClearance + 24 && rect.bottom <= bottomLimit - 12) {
+        if (onDone) onDone();
+        return;
+      }
+
+      const cellCenterAbs = window.scrollY + rect.top + rect.height / 2;
+      const safeCenterY = topClearance + Math.max(120, (bottomLimit - topClearance) / 2);
+      smoothScrollToY(cellCenterAbs - safeCenterY, durationMs, onDone, opts);
+    },
+    [scrollToQuadrant, smoothScrollToY],
   );
 
   const finishCpuTurnAfterResult = useCallback(() => {
@@ -451,8 +830,9 @@ export default function App() {
       const viewportRect = viewportEl.getBoundingClientRect();
 
       const headerHeight = headerRef.current?.getBoundingClientRect().height ?? 84;
+      const bottomReserve = 96;
       const safeCenterY =
-        headerHeight + Math.max(120, (window.innerHeight - headerHeight - 58) / 2);
+        headerHeight + Math.max(120, (window.innerHeight - headerHeight - bottomReserve) / 2);
       const anchorX = viewportRect.width / 2;
       const anchorY = Math.max(
         70,
@@ -533,6 +913,93 @@ export default function App() {
           newShots,
           killed,
           line: killed ? getNextDeathLine() : getNextSurviveHitLine(),
+        },
+        onFinish,
+      });
+    },
+    [computeBoardCamera],
+  );
+
+  const launchDriveBy = useCallback(
+    (
+      snapshot: GameState,
+      shooter: Piece,
+      targetSide: Side,
+      targets: Piece[],
+      onFinish: () => void,
+    ) => {
+      const shooterOwner = snapshot.players[shooter.ownerId];
+      const shooterEl = cellRefs.current.get(`${shooter.side}:${shooter.coord}`);
+      const stageEl = boardStageRef.current;
+
+      if (!shooterOwner || !shooterEl || !stageEl || targets.length !== 3) {
+        onFinish();
+        return;
+      }
+
+      const stageRect = stageEl.getBoundingClientRect();
+      const cssScale = stageEl.offsetWidth > 0 ? stageRect.width / stageEl.offsetWidth : 1;
+      const sr = shooterEl.getBoundingClientRect();
+      const fromX = (sr.left + sr.width / 2 - stageRect.left) / cssScale;
+      const fromY = (sr.top + sr.height / 2 - stageRect.top) / cssScale;
+
+      const victimLines = pickDriveByVictimLines(targets.length);
+      const targetSnaps: DriveByTargetSnap[] = [];
+
+      for (let i = 0; i < targets.length; i++) {
+        const tgt = targets[i];
+        const targetOwner = snapshot.players[tgt.ownerId];
+        const targetEl = cellRefs.current.get(`${tgt.side}:${tgt.coord}`);
+        if (!targetOwner || !targetEl) {
+          onFinish();
+          return;
+        }
+        const tr = targetEl.getBoundingClientRect();
+        const x = (tr.left + tr.width / 2 - stageRect.left) / cssScale;
+        const y = (tr.top + tr.height / 2 - stageRect.top) / cssScale;
+        const targetArt = getPieceArtMeta(targetOwner.crewTheme ?? tgt.side, tgt.role);
+        const newShots = (tgt.shots || 0) + 1;
+        targetSnaps.push({
+          pieceId: tgt.id,
+          label: getPieceDisplayName(tgt, ROLE_META[tgt.role].label),
+          icon: ROLE_META[tgt.role].icon,
+          color: targetOwner.color,
+          art: targetArt?.src ?? null,
+          faces: targetArt?.faces ?? 'left',
+          x,
+          y,
+          coord: tgt.coord,
+          newShots,
+          killed: newShots >= GAME_CONFIG.MAX_SHOTS,
+          line: victimLines[i] ?? getNextDeathLine(),
+        });
+      }
+
+      const shooterArt = getPieceArtMeta(shooterOwner.crewTheme ?? shooter.side, shooter.role);
+      const avgX = targetSnaps.reduce((s, t) => s + t.x, 0) / targetSnaps.length;
+      const avgY = targetSnaps.reduce((s, t) => s + t.y, 0) / targetSnaps.length;
+      const targetCam = computeBoardCamera(avgX, avgY, 1.15, 760);
+      if (targetCam) {
+        requestAnimationFrame(() => setBoardCamera(targetCam));
+      }
+
+      setDriveBy({
+        data: {
+          shooterPieceId: shooter.id,
+          shooterLabel: getPieceDisplayName(shooter, ROLE_META[shooter.role].label),
+          shooterIcon: ROLE_META[shooter.role].icon,
+          shooterColor: shooterOwner.color,
+          shooterArt: shooterArt?.src ?? null,
+          shooterFaces: shooterArt?.faces ?? 'left',
+          shooterTheme: shooterOwner.crewTheme ?? shooter.side,
+          carCustom: shooterOwner.carCustom,
+          fromSide: shooter.side,
+          fromCoord: shooter.coord,
+          fromX,
+          fromY,
+          targetSide,
+          targets: targetSnaps,
+          laughLine: pickDriveByLaughLine(),
         },
         onFinish,
       });
@@ -660,6 +1127,8 @@ export default function App() {
         }
       };
 
+      const turfCutNote = draft.lastOutcomeBanner?.turfCutNote;
+
       const showResult = () => {
         // Huge sparkly balloons + fireworks celebration when landing on a good Job space!
         if (isGoodJob) {
@@ -675,6 +1144,7 @@ export default function App() {
                     `Cash: ${formatMoney(landedInfo.cashBefore)} → ${formatMoney(p.cash)}`,
                   ]
                 : []),
+              ...(turfCutNote ? [turfCutNote] : []),
               `+${outcome?.val ? `$${Math.abs(outcome.val).toLocaleString()}` : '$0'} every ${outcome?.interval ?? GAME_CONFIG.DEFAULT_JOB_INTERVAL} turns!`,
             ],
             accentColor: '#4ade80',
@@ -694,7 +1164,9 @@ export default function App() {
             headline: boldHeadline,
             subtext: isAlreadyHeldJob
               ? `${who}'s ${landedInfo.roleLabel} already holds this job (limit 1 per piece) · Cash: ${formatMoney(p.cash)}`
-              : `${who} · Cash: ${formatMoney(p.cash)}`,
+              : turfCutNote
+                ? `${who} · ${turfCutNote} · Cash: ${formatMoney(p.cash)}`
+                : `${who} · Cash: ${formatMoney(p.cash)}`,
             tone,
             autoFlash: true,
             onDone: () => {
@@ -711,7 +1183,9 @@ export default function App() {
             headline: boldHeadline,
             subtext: isAlreadyHeldJob
               ? `Your ${landedInfo.roleLabel} already holds this job (limit 1 per piece) · Cash: ${formatMoney(p.cash)}`
-              : `Cash: ${formatMoney(p.cash)}`,
+              : turfCutNote
+                ? `${turfCutNote} · Cash: ${formatMoney(p.cash)}`
+                : `Cash: ${formatMoney(p.cash)}`,
             tone,
             buttonLabel: 'Continue',
             autoFlash: false,
@@ -724,14 +1198,15 @@ export default function App() {
       };
 
       // Trigger boss slow zoom -> walk over -> close bump + SLAP! -> sad crying crew -> walk back
+      // Crew members NEVER get slapped or punched by their own boss for getting shot!
       const isBadSpot =
-        cashDelta < 0 ||
-        isNegativeJobTrait ||
-        outcome?.type === 'get_shot' ||
-        outcome?.type === 'lose_turn' ||
-        outcome?.type === 'rob_all' ||
-        outcome?.type === 'rob_half' ||
-        outcome?.type === 'tax';
+        outcome?.type !== 'get_shot' &&
+        (cashDelta < 0 ||
+          isNegativeJobTrait ||
+          outcome?.type === 'lose_turn' ||
+          outcome?.type === 'rob_all' ||
+          outcome?.type === 'rob_half' ||
+          outcome?.type === 'tax');
 
       if (isBadSpot && isCrewLossRole(landedInfo.role)) {
         const myBosses = draft.pieces.filter(
@@ -755,29 +1230,76 @@ export default function App() {
 
             const isPunch = landedInfo.role === 'BG';
             const bossArt = getPieceArtMeta(p.crewTheme ?? boss.side, boss.role);
-            const line = getNextBossLine(landedInfo.role, p.crewTheme ?? boss.side, boss.role);
+            const victimPiece = draft.pieces.find((pc) => pc.id === landedInfo.pieceId);
+            const victimRole = (victimPiece?.role ?? landedInfo.role) as Role;
+            const victimArt = getPieceArtMeta(
+              p.crewTheme ?? victimPiece?.side ?? landedInfo.side,
+              victimRole,
+            );
+            const line = getNextBossLine(
+              landedInfo.role,
+              p.crewTheme ?? boss.side,
+              boss.role,
+              outcome?.label,
+              Math.abs(cashDelta),
+            );
             const badgeText =
-              outcome?.type === 'get_shot'
-                ? 'GOT SHOT!'
-                : outcome?.type === 'lose_turn'
-                  ? 'LOST TURN!'
-                  : isNegativeJobTrait
-                    ? 'BAD HABIT!'
-                    : isPunch
-                      ? 'CHEST CHECKED!'
-                      : 'BUSTED!';
+              outcome?.type === 'lose_turn'
+                ? 'LOST TURN!'
+                : isNegativeJobTrait
+                  ? 'BAD HABIT!'
+                  : isPunch
+                    ? 'CHEST CHECKED!'
+                    : 'BUSTED!';
             draft.phase = 'AWAITING_CHOICE';
-            schedule(() => {
+            const launchConfrontation = () => {
               const zoomScale = 1.38;
+              const liveStageEl = boardStageRef.current;
+              const liveBossEl = cellRefs.current.get(`${boss.side}:${boss.coord}`);
+              const liveTargetEl = cellRefs.current.get(`${landedInfo.side}:${landedInfo.coord}`);
+              const liveStageRect = liveStageEl?.getBoundingClientRect();
+              const liveCssScale =
+                liveStageEl && liveStageEl.offsetWidth > 0 && liveStageRect
+                  ? liveStageRect.width / liveStageEl.offsetWidth
+                  : 1;
+              const freshBossX =
+                liveBossEl && liveStageRect
+                  ? (liveBossEl.getBoundingClientRect().left +
+                      liveBossEl.getBoundingClientRect().width / 2 -
+                      liveStageRect.left) /
+                    liveCssScale
+                  : bossLocalX;
+              const freshBossY =
+                liveBossEl && liveStageRect
+                  ? (liveBossEl.getBoundingClientRect().top +
+                      liveBossEl.getBoundingClientRect().height / 2 -
+                      liveStageRect.top) /
+                    liveCssScale
+                  : bossLocalY;
+              const freshTargetX =
+                liveTargetEl && liveStageRect
+                  ? (liveTargetEl.getBoundingClientRect().left +
+                      liveTargetEl.getBoundingClientRect().width / 2 -
+                      liveStageRect.left) /
+                    liveCssScale
+                  : targetLocalX;
+              const freshTargetY =
+                liveTargetEl && liveStageRect
+                  ? (liveTargetEl.getBoundingClientRect().top +
+                      liveTargetEl.getBoundingClientRect().height / 2 -
+                      liveStageRect.top) /
+                    liveCssScale
+                  : targetLocalY;
+
               const startCam = computeBoardCamera(
-                bossLocalX,
-                bossLocalY,
+                freshBossX,
+                freshBossY,
                 zoomScale,
                 BOSS_CONFRONTATION_TIMINGS.ZOOM_IN_MS,
               );
               const followCam = computeBoardCamera(
-                targetLocalX,
-                targetLocalY,
+                freshTargetX,
+                freshTargetY,
                 zoomScale,
                 BOSS_CONFRONTATION_TIMINGS.WALK_TO_MS,
               );
@@ -796,10 +1318,17 @@ export default function App() {
                   bossCustom: boss.customization,
                   artwork: bossArt?.src ?? null,
                   artworkFaces: bossArt?.faces ?? 'left',
-                  fromX: bossLocalX,
-                  fromY: bossLocalY,
-                  toX: targetLocalX,
-                  toY: targetLocalY,
+                  victimLabel: victimPiece
+                    ? getPieceDisplayName(victimPiece, ROLE_META[victimRole].label)
+                    : landedInfo.roleLabel,
+                  victimIcon: ROLE_META[victimRole]?.icon ?? '👠',
+                  victimColor: p.color,
+                  victimArtwork: victimArt?.src ?? null,
+                  victimArtworkFaces: victimArt?.faces ?? 'left',
+                  fromX: freshBossX,
+                  fromY: freshBossY,
+                  toX: freshTargetX,
+                  toY: freshTargetY,
                   line,
                   lossAmount: Math.abs(cashDelta),
                   badgeText,
@@ -808,6 +1337,15 @@ export default function App() {
                 camFollow: followCam,
                 after: showResult,
               });
+            };
+            schedule(() => {
+              scrollToCell(
+                landedInfo.side,
+                landedInfo.coord,
+                420,
+                launchConfrontation,
+                isCpu ? { aiAuto: true } : undefined,
+              );
             }, 260);
             return;
           }
@@ -832,7 +1370,7 @@ export default function App() {
       draft.phase = 'AWAITING_CHOICE';
       schedule(showResult, 120);
     },
-    [computeBoardCamera, finishCpuTurnAfterResult, schedule],
+    [computeBoardCamera, finishCpuTurnAfterResult, schedule, scrollToCell],
   );
 
   const performMove = useCallback(
@@ -1050,7 +1588,14 @@ export default function App() {
             if (followCam) setBoardCamera(followCam);
             if (isCpuMove && currPiece.side !== destSide) {
               schedule(
-                () => scrollToQuadrant(destSide, Math.round(animDuration * 0.72), undefined, { aiAuto: true }),
+                () =>
+                  scrollToCell(
+                    destSide,
+                    destCoord,
+                    Math.round(animDuration * 0.72),
+                    undefined,
+                    { aiAuto: true },
+                  ),
                 380,
               );
             }
@@ -1061,16 +1606,24 @@ export default function App() {
         }
       };
 
-      // Make sure the character's quadrant is framed in the viewport before zooming onto them
-      const quadEl = document.getElementById(`quad-${piece.side}`);
+      // Make sure the moving character's square (and destination when on the same side)
+      // stays comfortably visible between the sticky header and the floating bottom bar.
+      const srcEl = cellRefs.current.get(`${piece.side}:${piece.coord}`);
+      const dstEl = cellRefs.current.get(`${destSide}:${destCoord}`);
       const headerHeight = headerRef.current?.getBoundingClientRect().height ?? 84;
-      const quadRect = quadEl?.getBoundingClientRect();
-      const needsScroll =
-        !quadRect || quadRect.top < headerHeight - 8 || quadRect.bottom > window.innerHeight - 30;
+      const bottomLimit = window.innerHeight - 96;
+      const srcRect = srcEl?.getBoundingClientRect();
+      const dstRect = dstEl?.getBoundingClientRect();
+      const srcOffscreen =
+        !srcRect || srcRect.top < headerHeight + 8 || srcRect.bottom > bottomLimit;
+      const dstOffscreen =
+        piece.side === destSide &&
+        (!dstRect || dstRect.top < headerHeight + 8 || dstRect.bottom > bottomLimit);
 
-      if (needsScroll && !(isCpuMove && userScrolledDuringAiTurnRef.current)) {
-        scrollToQuadrant(
-          piece.side,
+      if ((srcOffscreen || dstOffscreen) && !(isCpuMove && userScrolledDuringAiTurnRef.current)) {
+        scrollToCell(
+          piece.side === destSide && dstOffscreen ? destSide : piece.side,
+          piece.side === destSide && dstOffscreen ? destCoord : piece.coord,
           480,
           beginZoomAndWalk,
           isCpuMove ? { aiAuto: true } : undefined,
@@ -1079,7 +1632,7 @@ export default function App() {
         beginZoomAndWalk();
       }
     },
-    [applyFollowupToState, computeBoardCamera, schedule, scrollToQuadrant],
+    [applyFollowupToState, computeBoardCamera, schedule, scrollToCell],
   );
 
   const handleResolveShowdown = useCallback(
@@ -1096,6 +1649,19 @@ export default function App() {
 
         applyCashDelta(d, winnerPlayer, +result.stakes, `Won Street Showdown on ${activeShowdown.side}`);
         applyCashDelta(d, loserPlayer, -result.stakes, `Lost Street Showdown on ${activeShowdown.side}`);
+        const showdownTurfCut = applyTurfEarningsCut(
+          d,
+          winnerPlayer,
+          activeShowdown.side,
+          result.stakes,
+          'Street Showdown',
+        );
+        if (showdownTurfCut) {
+          triggerToast(
+            `👑 TURF CUT: ${showdownTurfCut.turfOwner.name} took 15% ($${showdownTurfCut.cutAmount.toLocaleString()}) of ${winnerPlayer.name}'s showdown win on ${activeShowdown.side}!`,
+            'info',
+          );
+        }
 
         d.logs.unshift({
           id: d.nextLogId++,
@@ -1314,6 +1880,113 @@ export default function App() {
     [schedule, scrollToQuadrant],
   );
 
+  const performTaxiRide = useCallback(
+    (pieceId: number, destSide: Side, destCoord: Coord) => {
+      const current = gameRef.current;
+      const currPiece = current.pieces.find((pc) => pc.id === pieceId);
+      if (!currPiece) return;
+      const owner = current.players[currPiece.ownerId];
+      if (!owner || owner.eliminated) return;
+
+      const fromEl = cellRefs.current.get(`${currPiece.side}:${currPiece.coord}`);
+      const toEl = cellRefs.current.get(`${destSide}:${destCoord}`);
+      const rideTotalMs = 2600;
+
+      setShowTaxiSideModal(false);
+      setShowTaxiCharModal(false);
+      sfx.carRide();
+
+      const next = cloneState(current);
+      next.phase = 'ANIMATING';
+      next.selectedPieceId = pieceId;
+      next.lastTrail = {
+        fromSide: currPiece.side,
+        fromCoord: currPiece.coord,
+        toSide: destSide,
+        toCoord: destCoord,
+        pieceId,
+      };
+      setGame(next);
+
+      const finishTaxiRide = () => {
+        setFlyingAnim(null);
+        setBoardCamera({ tx: 0, ty: 0, scale: 1, transitionMs: 420 });
+        setGame((curr) => {
+          const d = cloneState(curr);
+          const movedPiece = d.pieces.find((pc) => pc.id === pieceId);
+          const dp = d.players[owner.id];
+          d.activeTaxiPieceId = null;
+          if (!movedPiece || !dp) {
+            advanceToNextTurn(d);
+            return d;
+          }
+          const roleLabel = ROLE_META[movedPiece.role].label;
+          const oldSide = movedPiece.side;
+          const oldCoord = movedPiece.coord;
+          if (oldSide !== destSide) {
+            forfeitJobsForPieceOnSide(d, dp, movedPiece, oldSide);
+          }
+          movedPiece.side = destSide;
+          movedPiece.coord = destCoord;
+          dp.turnsTaken++;
+          d.lastOutcomeBanner = {
+            side: destSide,
+            coord: destCoord,
+            role: movedPiece.role,
+            label: `🚕 Taxi ride ($${GAME_CONFIG.TAXI_RIDE_COST}) from ${oldSide} ${oldCoord} — turn ended`,
+            playerName: dp.name,
+            tone: 'neutral',
+          };
+          d.logs.unshift({
+            id: d.nextLogId++,
+            round: d.round,
+            turnText: `${dp.name} · T${dp.turnsTaken}`,
+            message: `${roleLabel} took a $${GAME_CONFIG.TAXI_RIDE_COST} taxi from ${oldSide} ${oldCoord} → ${destSide} ${destCoord} (turn ended — no square action).`,
+            tone: 'move',
+          });
+          // Turn ends immediately — no landing square outcome is triggered.
+          advanceToNextTurn(d);
+          return d;
+        });
+      };
+
+      const stageEl = boardStageRef.current;
+      if (fromEl && toEl && stageEl) {
+        const stageRect = stageEl.getBoundingClientRect();
+        const cssScale = stageEl.offsetWidth > 0 ? stageRect.width / stageEl.offsetWidth : 1;
+        const r1 = fromEl.getBoundingClientRect();
+        const r2 = toEl.getBoundingClientRect();
+        const artMeta = getPieceArtMeta(owner.crewTheme ?? currPiece.side, currPiece.role);
+        setFlyingAnim({
+          pieceId,
+          icon: ROLE_META[currPiece.role].icon,
+          label: `🚕 ${getPieceDisplayName(currPiece, ROLE_META[currPiece.role].label)}`,
+          color: '#facc15',
+          fromX: (r1.left + r1.width / 2 - stageRect.left) / cssScale,
+          fromY: (r1.top + r1.height / 2 - stageRect.top) / cssScale,
+          toX: (r2.left + r2.width / 2 - stageRect.left) / cssScale,
+          toY: (r2.top + r2.height / 2 - stageRect.top) / cssScale,
+          destSide,
+          destCoord,
+          artwork: artMeta?.src ?? null,
+          artworkFaces: artMeta?.faces,
+          customization: currPiece.customization,
+          crewTheme: owner.crewTheme ?? currPiece.side,
+          role: currPiece.role,
+          durationMs: rideTotalMs,
+        });
+        schedule(
+          () => scrollToQuadrant(destSide, 1000, undefined, owner.isCpu ? { aiAuto: true } : undefined),
+          220,
+        );
+        schedule(finishTaxiRide, rideTotalMs + 120);
+      } else {
+        schedule(finishTaxiRide, 400);
+      }
+    },
+    [schedule, scrollToQuadrant],
+  );
+
   // Paced AI turn sequence:
   // 1. Show top banner "{Name}'s Turn" (no side name)
   // 2. Smoothly scroll (~2.4s) to the AI's quadrant (unless user manually scrolled!)
@@ -1323,13 +1996,20 @@ export default function App() {
     if (
       showNewGameDraft ||
       celebration ||
+      turfShiftQueue.length > 0 ||
       (game.pendingJobPayouts && game.pendingJobPayouts.length > 0) ||
       game.phase !== 'NEED_DRAW'
     ) {
       return;
     }
     const p = currentPlayer(game);
-    if (!p || !p.isCpu || p.eliminated) {
+    const canHostStepCpu =
+      !activeRoom ||
+      (activeRoom.status === 'active' &&
+        Boolean(authUser) &&
+        activeRoom.hostUid === authUser!.uid &&
+        activeRoom.turnUid === authUser!.uid);
+    if (!p || !p.isCpu || p.eliminated || !canHostStepCpu) {
       aiTurnStartedKeyRef.current = null;
       if (p && !p.isCpu) {
         userScrolledDuringAiTurnRef.current = false;
@@ -1414,37 +2094,47 @@ export default function App() {
             dPre.players[cp.id].turnsTaken > prev.players[cp.id].turnsTaken ||
             dPre.phase === 'GAME_OVER';
           if (cpuEndedTurnByShooting) {
-            const shotTargetBefore = prev.pieces.find((beforePc) => {
+            const shotTargetsBefore = prev.pieces.filter((beforePc) => {
               if (beforePc.ownerId === cp.id) return false;
               const afterPc = dPre.pieces.find((x) => x.id === beforePc.id);
               return !afterPc || afterPc.shots > beforePc.shots;
             });
-            const aiShooterBefore = shotTargetBefore
-              ? prev.pieces.find(
-                  (pc) =>
-                    pc.ownerId === cp.id &&
-                    (pc.role === 'Pimp' || pc.role === 'Kingpin') &&
-                    pc.hasGun &&
-                    pc.side === shotTargetBefore.side,
-                )
-              : undefined;
+            const primaryTarget = shotTargetsBefore[0];
+            const aiShooterBefore =
+              primaryTarget && getSquadArmory(prev, cp).hasAnyWeapon
+                ? prev.pieces.find(
+                    (pc) =>
+                      pc.ownerId === cp.id &&
+                      (pc.role === 'Pimp' || pc.role === 'Kingpin') &&
+                      pc.side === primaryTarget.side,
+                  )
+                : undefined;
             const showAiShotDone = () => {
               setGame(dPre);
               setCelebration({
-                title: `${shortPlayerName(cp)} Shot an Outsider!`,
+                title:
+                  shotTargetsBefore.length > 1
+                    ? `${shortPlayerName(cp)} Fired an AK-47 Burst (${shotTargetsBefore.length} Hit)!`
+                    : `${shortPlayerName(cp)} Shot an Outsider!`,
                 items: crewEvents,
                 accentColor: '#ef4444',
-                autoCloseMs: 2600,
+                autoCloseMs: 2800,
                 onDone: () => setCelebration(null),
               });
             };
-            if (aiShooterBefore && shotTargetBefore) {
+            if (aiShooterBefore && shotTargetsBefore.length > 0) {
+              const runCpuBurst = (idx: number) => {
+                const tgt = shotTargetsBefore[idx];
+                if (!tgt) {
+                  showAiShotDone();
+                  return;
+                }
+                launchShootout(prev, aiShooterBefore, tgt, () => runCpuBurst(idx + 1));
+              };
               scrollToQuadrant(
-                shotTargetBefore.side,
+                primaryTarget.side,
                 520,
-                () => {
-                  launchShootout(prev, aiShooterBefore, shotTargetBefore, showAiShotDone);
-                },
+                () => runCpuBurst(0),
                 { aiAuto: true },
               );
               return;
@@ -1476,17 +2166,19 @@ export default function App() {
     if (
       showNewGameDraft ||
       celebration ||
+      turfShiftQueue.length > 0 ||
       (game.pendingJobPayouts && game.pendingJobPayouts.length > 0) ||
       resultPopup ||
       aiDrawPrompt ||
       bossConfrontation ||
       shootout ||
+      driveBy ||
       game.phase !== 'NEED_DRAW'
     ) {
       return;
     }
     const p = currentPlayer(game);
-    if (!p || p.isCpu || p.eliminated) {
+    if (!p || !isHumanTurnRef.current) {
       humanTurnScrollKeyRef.current = null;
       return;
     }
@@ -1503,10 +2195,12 @@ export default function App() {
     aiDrawPrompt,
     bossConfrontation,
     celebration,
+    driveBy,
     game,
     resultPopup,
     scrollToDrawCard,
     showNewGameDraft,
+    turfShiftQueue.length,
   ]);
 
   const jobPayoutSoundKeyRef = useRef<string | null>(null);
@@ -1532,16 +2226,62 @@ export default function App() {
     }
   }, [bossConfrontation, celebration, game.pendingJobPayouts, game.round, game.turn, resultPopup, showNewGameDraft]);
 
+  const turfShiftSoundKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const activeShift = turfShiftQueue[0];
+    if (
+      !activeShift ||
+      showIntro ||
+      showNewGameDraft ||
+      celebration ||
+      resultPopup ||
+      bossConfrontation ||
+      shootout ||
+      driveBy ||
+      streetShowdown ||
+      game.pendingMystery ||
+      (game.pendingJobPayouts && game.pendingJobPayouts.length > 0)
+    ) {
+      if (!activeShift) turfShiftSoundKeyRef.current = null;
+      return;
+    }
+    const key = `${activeShift.side}-${activeShift.newOwnerName}-${activeShift.prevOwnerName ?? 'none'}-${turfShiftQueue.length}`;
+    if (turfShiftSoundKeyRef.current !== key) {
+      turfShiftSoundKeyRef.current = key;
+      if (!activeShift.newOwnerIsCpu) {
+        sfx.jobHooray();
+      } else if (activeShift.prevOwnerName && !activeShift.prevOwnerIsCpu) {
+        sfx.loss();
+      } else {
+        sfx.upgrade();
+      }
+    }
+  }, [
+    bossConfrontation,
+    celebration,
+    driveBy,
+    game.pendingJobPayouts,
+    game.pendingMystery,
+    resultPopup,
+    shootout,
+    showIntro,
+    showNewGameDraft,
+    streetShowdown,
+    turfShiftQueue,
+  ]);
+
   const handleOpenNewGameDraft = useCallback(() => {
     clearTimers();
     setBoardCamera({ tx: 0, ty: 0, scale: 1, transitionMs: 320 });
     setCryingPieceId(null);
     setPunchedPieceId(null);
     setShootout(null);
+    setDriveBy(null);
     setStreetShowdown(null);
     setShowTurfRadar(false);
     setShowBuyModal(false);
     setShowShootModal(false);
+    setShowDriveByModal(false);
     setShowUpgradeModal(false);
     setShowNewGameDraft(true);
   }, [clearTimers]);
@@ -1556,20 +2296,29 @@ export default function App() {
       setFlyingAnim(null);
       setBossConfrontation(null);
       setShootout(null);
+      setDriveBy(null);
       setCryingPieceId(null);
       setPunchedPieceId(null);
       setAiDrawPrompt(null);
       setResultPopup(null);
       setCelebration(null);
+      setTurfShiftQueue([]);
+      skipNextTurfPopupRef.current = true;
       setShowBuyModal(false);
       setShowShootModal(false);
+      setShowDriveByModal(false);
       setShowUpgradeModal(false);
       setShowPiecePicker(false);
       setUsingCar(false);
       setRidingCarPieceId(null);
       setShowCarRideCharModal(false);
       setShowCarRideSideModal(false);
+      setShowTaxiCharModal(false);
+      setShowTaxiSideModal(false);
       setCarBoarding(null);
+      setActiveRoomId(null);
+      setActiveRoom(null);
+      lastSyncedSeqRef.current = -1;
       setShowNewGameDraft(false);
       setAiCount(Math.max(1, slots.length - 1));
       const newGame = createInitialGameFromDraft(slots, {
@@ -1577,6 +2326,8 @@ export default function App() {
       });
       const deckEdition = getMysteryDeckEdition(newGame.mysteryDeckId);
       setGame(newGame);
+      saveAutoSaveGame(newGame, Math.max(1, slots.length - 1));
+      setSlotMetas(getAllSavedSlotMetas());
       triggerToast(`Dealt Mystery Deck #${deckEdition.id}: ${deckEdition.name}`, 'info');
       if (slots[0] && !slots[0].isCpu) {
         scrollToDrawCard(700);
@@ -1688,6 +2439,8 @@ export default function App() {
       setAiDrawPrompt(null);
       setResultPopup(null);
       setCelebration(null);
+      setTurfShiftQueue([]);
+      skipNextTurfPopupRef.current = true;
       setShowBuyModal(false);
       setShowShootModal(false);
       setShowUpgradeModal(false);
@@ -1700,12 +2453,21 @@ export default function App() {
       setRidingCarPieceId(null);
       setShowCarRideCharModal(false);
       setShowCarRideSideModal(false);
+      setShowTaxiCharModal(false);
+      setShowTaxiSideModal(false);
       setCarBoarding(null);
       setShowNewGameDraft(false);
+      setShowIntro(false);
       setSaveSlotsModalTab(null);
+      setActiveRoomId(null);
+      setActiveRoom(null);
+      lastSyncedSeqRef.current = -1;
 
       // Ensure a loaded save whose active player is CPU never stalls in a non-start phase
       const loadedGame = payload.game;
+      for (const pl of loadedGame.players) {
+        syncLegacySquadArmory(loadedGame, pl);
+      }
       const loadedActive = currentPlayer(loadedGame);
       if (
         loadedActive?.isCpu &&
@@ -1755,22 +2517,59 @@ export default function App() {
     [triggerToast],
   );
 
+  const handleLoadAutoSave = useCallback(() => {
+    const payload = loadAutoSaveGame();
+    if (!payload) {
+      triggerToast('No auto-saved turn found', 'info');
+      setSlotMetas(getAllSavedSlotMetas());
+      return;
+    }
+    handleApplyLoadedGame(payload);
+  }, [handleApplyLoadedGame, triggerToast]);
+
+  const handleResumeGame = useCallback(() => {
+    const latestPayload = loadLatestSavedGame();
+    if (latestPayload) {
+      handleApplyLoadedGame(latestPayload);
+      setShowIntro(false);
+      setShowNewGameDraft(false);
+      triggerToast(
+        `Resumed ${latestPayload.meta.slotName} · Round ${latestPayload.game.round}`,
+      );
+    } else {
+      setShowIntro(false);
+      setShowNewGameDraft(true);
+    }
+  }, [handleApplyLoadedGame, triggerToast]);
+
   const handleDrawCard = useCallback(() => {
     const prev = gameRef.current;
-    if (prev.phase !== 'NEED_DRAW' || currentPlayer(prev).isCpu) return;
+    if (prev.phase !== 'NEED_DRAW' || currentPlayer(prev).isCpu || !isHumanTurnRef.current) return;
     setShowBuyModal(false);
     setShowUpgradeModal(false);
     setUsingCar(false);
     const drawn = drawCardIntoState(prev);
     const cp = currentPlayer(drawn);
     const cpPieces = playerPieces(drawn, cp.id);
+    const bookedTaxiPiece =
+      drawn.activeTaxiPieceId !== null && drawn.activeTaxiPieceId !== undefined
+        ? cpPieces.find((pc) => pc.id === drawn.activeTaxiPieceId)
+        : undefined;
+    let taxiHasMove = Boolean(bookedTaxiPiece && hasAnyTaxiMoveForPiece(drawn, bookedTaxiPiece));
+    if (bookedTaxiPiece && !taxiHasMove) {
+      cancelTaxiRideForPlayer(drawn, cp.id, 'No open taxi destination — auto-refund');
+      triggerToast(`All ${drawn.drawnCard} squares are full — $${GAME_CONFIG.TAXI_RIDE_COST} taxi fare refunded!`, 'info');
+      taxiHasMove = false;
+    }
+
     const hasMove =
-      hasAnyLegalMoveForPlayer(drawn, cp.id) || hasAnyCarMoveForPlayer(drawn, cp.id);
+      taxiHasMove ||
+      hasAnyLegalMoveForPlayer(drawn, cp.id) ||
+      hasAnyCarMoveForPlayer(drawn, cp.id);
     setGame(drawn);
 
     if (!hasMove) {
       schedule(() => {
-        scrollToYourPieces();
         setResultPopup({
           headline: `No Legal Move for ${drawn.drawnCard}`,
           subtext: "A piece can't stay on its current square — tap End Turn.",
@@ -1790,6 +2589,13 @@ export default function App() {
     }
 
     // Wait for the 3D square card flip to finish landing onto the Discard Stack before advancing
+    if (bookedTaxiPiece && taxiHasMove) {
+      schedule(() => {
+        setShowTaxiSideModal(true);
+      }, 940);
+      return;
+    }
+
     const boardedPiece =
       ridingCarPieceId !== null
         ? cpPieces.find((pc) => pc.id === ridingCarPieceId)
@@ -1807,25 +2613,7 @@ export default function App() {
         scrollToQuadrant(cpPieces[0].side);
       }, 940);
     }
-  }, [ridingCarPieceId, schedule, scrollToQuadrant, scrollToYourPieces]);
-
-  const handleEndTurn = useCallback(() => {
-    setUsingCar(false);
-    setRidingCarPieceId(null);
-    setShowCarRideCharModal(false);
-    setShowCarRideSideModal(false);
-    setCarBoarding(null);
-    setShowBuyModal(false);
-    setShowUpgradeModal(false);
-    setShowPiecePicker(false);
-    setGame((prev) => {
-      if (prev.phase !== 'POST_MOVE' && prev.phase !== 'NEED_MOVE') return prev;
-      if (currentPlayer(prev).isCpu) return prev;
-      const next = cloneState(prev);
-      advanceToNextTurn(next);
-      return next;
-    });
-  }, []);
+  }, [ridingCarPieceId, schedule, scrollToQuadrant, triggerToast]);
 
   // Keyboard shortcut: Space/Enter draws card
   useEffect(() => {
@@ -1834,8 +2622,11 @@ export default function App() {
       showBuyModal ||
       showUpgradeModal ||
       showPiecePicker ||
+      showActivePiecesModal ||
       showCarRideCharModal ||
       showCarRideSideModal ||
+      showTaxiCharModal ||
+      showTaxiSideModal ||
       carBoarding ||
       charCustomizer ||
       carCustomizerMode ||
@@ -1850,7 +2641,7 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
       if (e.key === ' ' || e.key === 'Enter') {
-        if (game.phase === 'NEED_DRAW' && !currentPlayer(game).isCpu) {
+        if (game.phase === 'NEED_DRAW' && isHumanTurnRef.current) {
           e.preventDefault();
           handleDrawCard();
         }
@@ -1866,8 +2657,11 @@ export default function App() {
     showBuyModal,
     showUpgradeModal,
     showPiecePicker,
+    showActivePiecesModal,
     showCarRideCharModal,
     showCarRideSideModal,
+    showTaxiCharModal,
+    showTaxiSideModal,
     carBoarding,
     charCustomizer,
     carCustomizerMode,
@@ -1878,8 +2672,76 @@ export default function App() {
   ]);
 
   const activePlayer = currentPlayer(game);
-  const humanPlayer = game.players.find((p) => !p.isCpu) ?? game.players[0];
-  const isHumanTurn = activePlayer && !activePlayer.isCpu && game.phase !== 'GAME_OVER';
+  const myOnlineSeat =
+    activeRoom && authUser
+      ? activeRoom.seats.find((s) => s.uid === authUser.uid && !s.isCpu) ?? null
+      : null;
+  const humanPlayer =
+    activeRoom && myOnlineSeat
+      ? (game.players[myOnlineSeat.playerId ?? myOnlineSeat.seatIndex] ??
+          game.players.find((p) => !p.isCpu) ??
+          game.players[0])
+      : (game.players.find((p) => !p.isCpu) ?? game.players[0]);
+  const isHumanTurn = Boolean(
+    activePlayer &&
+      !activePlayer.isCpu &&
+      game.phase !== 'GAME_OVER' &&
+      (!activeRoom ||
+        (Boolean(authUser) &&
+          activeRoom.status === 'active' &&
+          activeRoom.turnUid === authUser!.uid &&
+          activePlayer.id === humanPlayer?.id)),
+  );
+  isHumanTurnRef.current = isHumanTurn;
+
+  // Outgoing state sync: only the client owning turnUid in Firestore pushes settled state transitions
+  useEffect(() => {
+    const room = onlineRoomRef.current;
+    if (!room || room.status !== 'active' || !authUser) return;
+    if (isApplyingRemoteRef.current) {
+      isApplyingRemoteRef.current = false;
+      return;
+    }
+    if (room.turnUid !== authUser.uid) return;
+    if (game.phase === 'ANIMATING' || shootout || driveBy || bossConfrontation || streetShowdown) {
+      return;
+    }
+
+    const sanitized = sanitizeGameForFirestore(game);
+    const fingerprint = JSON.stringify(sanitized);
+    if (fingerprint === lastOutgoingFingerprintRef.current) return;
+    lastOutgoingFingerprintRef.current = fingerprint;
+
+    const latestMsg =
+      sanitized.logs[0]?.message ||
+      sanitized.lastOutcomeBanner?.label ||
+      `${shortPlayerName(activePlayer)} updated the board`;
+
+    const timer = window.setTimeout(() => {
+      syncPromiseRef.current = syncPromiseRef.current
+        .then(async () => {
+          const latestRoom = onlineRoomRef.current;
+          if (!latestRoom || latestRoom.status !== 'active' || latestRoom.turnUid !== authUser.uid) {
+            return;
+          }
+          const updatedRoom = await syncOnlineGameState({
+            room: latestRoom,
+            nextGame: sanitized,
+            actorUser: authUser,
+            eventMessage: latestMsg,
+          });
+          lastSyncedSeqRef.current = updatedRoom.stateSeq;
+          onlineRoomRef.current = updatedRoom;
+          setActiveRoom(updatedRoom);
+        })
+        .catch((err) => {
+          console.error('Online state sync error:', err);
+        });
+    }, 220);
+
+    return () => window.clearTimeout(timer);
+  }, [activePlayer, authUser, bossConfrontation, driveBy, game, shootout, streetShowdown]);
+
   const myPieces = useMemo(
     () => (humanPlayer ? playerPieces(game, humanPlayer.id) : []),
     [game, humanPlayer],
@@ -1953,23 +2815,36 @@ export default function App() {
 
       const finish = () => {
         setFlyingAnim(null);
+        setBoardCamera({ tx: 0, ty: 0, scale: 1, transitionMs: 360 });
         setGame((curr) => {
           const d = cloneState(curr);
           const targetBg = d.pieces.find((pc) => pc.id === bgId);
-          if (targetBg) {
+          const dp = d.players[owner.id];
+          if (targetBg && dp) {
             const oldSide = targetBg.side;
             const oldCoord = targetBg.coord;
             targetBg.side = destSide;
             targetBg.coord = destCoord;
+            d.lastOutcomeBanner = {
+              side: destSide,
+              coord: destCoord,
+              role: targetBg.role,
+              label: `Repositioned Bodyguard to ${destSide} ${destCoord} — turn ended (no square effect)`,
+              playerName: dp.name,
+              tone: 'neutral',
+            };
             d.logs.unshift({
               id: d.nextLogId++,
               round: d.round,
-              turnText: `${owner.name} · T${owner.turnsTaken}`,
-              message: `Repositioned Bodyguard from ${oldSide} ${oldCoord} → ${destSide} ${destCoord}.`,
+              turnText: `${dp.name} · T${dp.turnsTaken}`,
+              message: `Repositioned Bodyguard from ${oldSide} ${oldCoord} → ${destSide} ${destCoord} (turn ended — no square effect).`,
               tone: 'move',
             });
           }
-          enterPostMoveOrAdvance(d, d.players[owner.id]);
+          // Turn ends immediately — bodyguard does NOT trigger the destination square's effect.
+          if (!checkWinner(d)) {
+            advanceToNextTurn(d);
+          }
           return d;
         });
       };
@@ -2031,7 +2906,6 @@ export default function App() {
     }
   };
 
-  const canEndTurn = Boolean(isHumanTurn && (game.phase === 'POST_MOVE' || playerIsStuck));
   const canBuyOrUpgrade = Boolean(isHumanTurn && game.phase === 'NEED_DRAW');
   const winner =
     game.phase === 'GAME_OVER' && game.winnerId !== null ? game.players[game.winnerId] : null;
@@ -2049,20 +2923,20 @@ export default function App() {
         return `🚗 Car Ride: pick any piece & tap a glowing blue [${game.drawnCard}] square on ANY side (ends turn, no square action).`;
       }
       if (playerIsStuck) {
-        return `No legal moves for [${game.drawnCard}] — tap End Turn.`;
+        return `No legal moves for [${game.drawnCard}].`;
       }
       return humanPlayer?.hasCar
         ? `Drew [${game.drawnCard}] — tap a glowing square, or tap Use Car to drive ANY piece anywhere.`
         : `Drew [${game.drawnCard}] — select a piece & tap a glowing square.`;
     }
-    if (game.phase === 'POSITIONING_BG') return 'Position Bodyguard — click any square on any side.';
+    if (game.phase === 'POSITIONING_BG') return 'Position Bodyguard — click any square on any side (ends turn, no square effect).';
     if (game.phase === 'ANIMATING') {
       return flyingAnim?.carMode
         ? `🚗 Driving to ${flyingAnim.destSide} ${flyingAnim.destCoord}…`
         : 'Moving piece…';
     }
     if (game.phase === 'AWAITING_CHOICE') return 'Make your choice in the popup.';
-    return `${shortPlayerName(activePlayer)} finished move — tap End Turn.`;
+    return `${shortPlayerName(activePlayer)} finished move.`;
   })();
 
   const buySide: Side = selectedPiece?.side ?? humanPlayer?.homeSide ?? 'East';
@@ -2075,9 +2949,16 @@ export default function App() {
 
   const showAiBanner = Boolean(activePlayer?.isCpu && game.phase !== 'GAME_OVER');
   const activeDeckEdition = getMysteryDeckEdition(game.mysteryDeckId);
+  const onlineYourTurnCount = useMemo(
+    () =>
+      authUser
+        ? myOnlineRooms.filter((r) => r.status === 'active' && r.turnUid === authUser.uid).length
+        : 0,
+    [authUser, myOnlineRooms],
+  );
 
   return (
-    <div className="min-h-screen bg-[#0c0e14] pb-24 text-[#f3f5fa]">
+    <div className="min-h-screen overflow-x-clip bg-[#0c0e14] pb-40 text-[#f3f5fa]">
       {/* Sticky Header */}
       <header
         ref={headerRef}
@@ -2118,12 +2999,23 @@ export default function App() {
             )}
             <button
               type="button"
-              onClick={() => setShowCheckMoneyModal(true)}
-              title="Check cash balances for all players"
-              className="flex items-center gap-1.5 rounded-full border border-emerald-400/70 bg-emerald-950/80 px-3 py-1 text-[11px] font-black uppercase tracking-wide text-emerald-200 shadow-[0_0_10px_rgba(52,211,153,0.3)] hover:border-emerald-300 hover:bg-emerald-900 transition-all active:scale-[0.96]"
+              onClick={() => setShowMyJobsModal(true)}
+              title="View your active periodic jobs across all sides"
+              className="flex items-center gap-1.5 rounded-full border border-amber-400/75 bg-amber-950/80 px-3 py-1 text-[11px] font-black uppercase tracking-wide text-amber-200 shadow-[0_0_10px_rgba(245,185,66,0.3)] hover:border-amber-300 hover:bg-amber-900 transition-all active:scale-[0.96]"
             >
-              <span>💵</span>
-              <span>Check Money</span>
+              <span>💼</span>
+              <span>
+                My Jobs ({humanPlayer ? getAllActiveJobsForPlayer(humanPlayer).length : 0})
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowActivePiecesModal(true)}
+              title="View all of your active characters, stats, jobs, and jump to any quadrant"
+              className="flex items-center gap-1.5 rounded-full border border-[#f5b942]/75 bg-[#2a2211]/90 px-3 py-1 text-[11px] font-black uppercase tracking-wide text-[#fde047] shadow-[0_0_10px_rgba(245,185,66,0.28)] hover:border-[#facc15] hover:bg-[#382d16] transition-all active:scale-[0.96]"
+            >
+              <span>👥</span>
+              <span>My Crew ({myPieces.length})</span>
             </button>
             <button
               type="button"
@@ -2152,7 +3044,29 @@ export default function App() {
             >
               Rules &amp; Jobs
             </button>
+            <button
+              type="button"
+              onClick={() => setShowOnlineModal(true)}
+              title="Host, join, or switch 2-4 player online games"
+              className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-black uppercase tracking-wide transition-all active:scale-[0.96] ${
+                onlineYourTurnCount > 0
+                  ? 'border-[#22c55e] bg-emerald-950/90 text-emerald-200 shadow-[0_0_12px_rgba(34,197,94,0.45)]'
+                  : activeRoom
+                    ? 'border-[#38bdf8] bg-[#122638] text-[#7dd3fc]'
+                    : 'border-[#38bdf8]/60 bg-[#142030] text-[#7dd3fc] hover:border-[#38bdf8]'
+              }`}
+            >
+              <Wifi className="h-3.5 w-3.5" />
+              <span>
+                {onlineYourTurnCount > 0
+                  ? `Online (${onlineYourTurnCount} Turn!)`
+                  : activeRoom
+                    ? `Online · ${activeRoom.roomId}`
+                    : 'Play Online'}
+              </span>
+            </button>
             <PWAInstallButton />
+            <ShareAppButton />
           </div>
         </div>
 
@@ -2178,61 +3092,135 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-[980px] px-2.5 pt-2.5">
-        {/* Top Setup Bar Card */}
+        {/* Top Setup Bar / Active Online Room Bar */}
         <section className="mb-2.5 rounded-[12px] border border-[#2f3447] bg-[#161923] px-3 py-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              {humanPlayer && (
-                <div
-                  className="inline-flex items-center gap-1.5 rounded-[8px] border px-2.5 py-1 text-[12px] font-bold text-white"
-                  style={{
-                    borderColor: CREW_THEME_META[humanPlayer.crewTheme ?? humanPlayer.homeSide].borderHex,
-                    backgroundColor: CREW_THEME_META[humanPlayer.crewTheme ?? humanPlayer.homeSide].bgTint,
-                  }}
+          {activeRoom ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-black uppercase ${
+                    isMyOnlineTurnNow
+                      ? 'border-[#22c55e] bg-emerald-950/90 text-emerald-300'
+                      : 'border-[#38bdf8]/55 bg-[#122032] text-[#7dd3fc]'
+                  }`}
                 >
-                  <span
-                    className="inline-block h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: humanPlayer.color }}
-                  />
-                  <span>
-                    {CREW_THEME_META[humanPlayer.crewTheme ?? humanPlayer.homeSide].label} ·{' '}
-                    {humanPlayer.homeSide}
+                  <Users className="h-3.5 w-3.5" />
+                  <span>{activeRoom.name}</span>
+                  <span className="font-mono text-[#fde047]">· {activeRoom.roomId}</span>
+                </span>
+
+                <span className="text-xs font-extrabold text-white">
+                  {game.phase === 'GAME_OVER'
+                    ? 'Match Finished'
+                    : isMyOnlineTurnNow
+                      ? '🔔 Your Turn!'
+                      : `⏳ Waiting on ${shortPlayerName(activePlayer)}…`}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {notificationPermission !== 'granted' && notificationPermission !== 'unsupported' && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await requestNotificationPermission();
+                      if (res === 'granted') {
+                        sfx.jobHooray();
+                        triggerToast('Turn alerts enabled!');
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-[8px] border border-[#f5b942]/70 bg-[#272013] px-2.5 py-1.5 text-[11px] font-black uppercase text-[#fde047] hover:brightness-110"
+                  >
+                    <BellRing className="h-3.5 w-3.5" />
+                    <span>Turn Alerts</span>
+                  </button>
+                )}
+                {notificationPermission === 'granted' && (
+                  <span className="inline-flex items-center gap-1 rounded-[8px] border border-emerald-400/40 bg-emerald-950/40 px-2 py-1 text-[10.5px] font-bold text-emerald-300">
+                    <Bell className="h-3 w-3" />
+                    <span>Alerts On</span>
                   </span>
-                </div>
-              )}
-
-              <label className="flex items-center gap-1.5 text-[12.5px] font-bold text-[#f3f5fa]">
-                <span>AI:</span>
-                <select
-                  value={aiCount}
-                  onChange={(e) => setAiCount(parseInt(e.target.value, 10))}
-                  className="rounded-[8px] border border-[#2f3447] bg-[#1f2330] px-2.5 py-1.5 text-[12.5px] font-semibold text-[#f3f5fa] focus:border-[#f5b942] focus:outline-none"
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowOnlineModal(true)}
+                  className="rounded-[8px] border border-[#38bdf8]/65 bg-[#13263a] px-3 py-1.5 text-[11px] font-black uppercase text-[#7dd3fc] hover:brightness-110"
                 >
-                  <option value={3}>3 AIs (4P)</option>
-                  <option value={2}>2 AIs (3P)</option>
-                  <option value={1}>1 AI (2P)</option>
-                </select>
-              </label>
-
-              <span
-                className="text-[11.5px] font-semibold text-[#98a0b8]"
-                title={activeDeckEdition.tagline}
-              >
-                <span aria-hidden="true" className="mr-1.5 text-[#3a4158]">·</span>
-                <span className="font-bold text-[#f5b942]">Deck #{activeDeckEdition.id}</span>
-                <span className="mx-1" aria-hidden="true">·</span>
-                <span>{activeDeckEdition.name}</span>
-              </span>
+                  Games / Invite
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenNewGameDraft}
+                  className="rounded-[8px] border border-[#2f3447] bg-[#1f2330] px-3 py-1.5 text-[11px] font-bold text-[#cbd5e1] hover:text-white"
+                >
+                  Solo Mode
+                </button>
+              </div>
             </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {humanPlayer && (
+                  <div
+                    className="inline-flex items-center gap-1.5 rounded-[8px] border px-2.5 py-1 text-[12px] font-bold text-white"
+                    style={{
+                      borderColor: CREW_THEME_META[humanPlayer.crewTheme ?? humanPlayer.homeSide].borderHex,
+                      backgroundColor: CREW_THEME_META[humanPlayer.crewTheme ?? humanPlayer.homeSide].bgTint,
+                    }}
+                  >
+                    <span
+                      className="inline-block h-2.5 w-2.5 rounded-full"
+                      style={{ backgroundColor: humanPlayer.color }}
+                    />
+                    <span>
+                      {CREW_THEME_META[humanPlayer.crewTheme ?? humanPlayer.homeSide].label} ·{' '}
+                      {humanPlayer.homeSide}
+                    </span>
+                  </div>
+                )}
 
-            <button
-              type="button"
-              onClick={handleOpenNewGameDraft}
-              className="rounded-[9px] bg-[#f5b942] px-4 py-2 text-[12.5px] font-extrabold text-[#111] transition-transform hover:bg-[#f7c660] active:scale-[0.97]"
-            >
-              🎲 New Game
-            </button>
-          </div>
+                <label className="flex items-center gap-1.5 text-[12.5px] font-bold text-[#f3f5fa]">
+                  <span>AI:</span>
+                  <select
+                    value={aiCount}
+                    onChange={(e) => setAiCount(parseInt(e.target.value, 10))}
+                    className="rounded-[8px] border border-[#2f3447] bg-[#1f2330] px-2.5 py-1.5 text-[12.5px] font-semibold text-[#f3f5fa] focus:border-[#f5b942] focus:outline-none"
+                  >
+                    <option value={3}>3 AIs (4P)</option>
+                    <option value={2}>2 AIs (3P)</option>
+                    <option value={1}>1 AI (2P)</option>
+                  </select>
+                </label>
+
+                <span
+                  className="text-[11.5px] font-semibold text-[#98a0b8]"
+                  title={activeDeckEdition.tagline}
+                >
+                  <span aria-hidden="true" className="mr-1.5 text-[#3a4158]">·</span>
+                  <span className="font-bold text-[#f5b942]">Deck #{activeDeckEdition.id}</span>
+                  <span className="mx-1" aria-hidden="true">·</span>
+                  <span>{activeDeckEdition.name}</span>
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowOnlineModal(true)}
+                  className="rounded-[9px] border border-[#38bdf8]/75 bg-[#122638] px-3.5 py-2 text-[12px] font-extrabold text-[#7dd3fc] transition-transform hover:brightness-110 active:scale-[0.97]"
+                >
+                  🌐 Host / Join Online
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenNewGameDraft}
+                  className="rounded-[9px] bg-[#f5b942] px-4 py-2 text-[12.5px] font-extrabold text-[#111] transition-transform hover:bg-[#f7c660] active:scale-[0.97]"
+                >
+                  🎲 New Solo Game
+                </button>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Players Strip (scroll target for ↑ Players & Draw) */}
@@ -2368,10 +3356,16 @@ export default function App() {
             <CardDeckStage
               deckCount={game.deck.length}
               discardPile={game.discardPile ?? []}
-              canDraw={game.phase === 'NEED_DRAW' && !activePlayer?.isCpu}
+              canDraw={isHumanTurn && game.phase === 'NEED_DRAW'}
               onDrawCard={handleDrawCard}
             />
           </div>
+
+          {activeRoom && !isHumanTurn && game.phase !== 'GAME_OVER' && (
+            <div className="mb-2 rounded-xl border border-[#38bdf8]/45 bg-[#112031] px-3 py-2 text-center text-xs font-bold text-[#7dd3fc]">
+              Waiting on <strong className="text-white">{shortPlayerName(activePlayer)}</strong> to take their turn…
+            </div>
+          )}
 
           <div className="mb-2.5 text-[12px] font-semibold text-[#d3d9eb]">{turnStatusText}</div>
 
@@ -2413,17 +3407,19 @@ export default function App() {
           </div>
 
           {(() => {
-            const armedBosses = myPieces.filter(
-              (pc) => (pc.role === 'Pimp' || pc.role === 'Kingpin') && pc.hasGun,
-            );
-            const ownsGun = armedBosses.length > 0;
-            const totalBullets = armedBosses.reduce((sum, pc) => sum + (pc.bullets ?? 0), 0);
-            const sameSideTargetsCount = armedBosses.reduce(
-              (sum, pc) =>
-                sum + getShootableTargetsForPiece(game, humanPlayer?.id ?? 0, pc.id).length,
-              0,
-            );
-            const shootBtnEnabled = Boolean(canBuyOrUpgrade && ownsGun);
+            const armory = getSquadArmory(game, humanPlayer);
+            const ownsGun = armory.hasAnyWeapon;
+            const ownsAk47 = armory.hasAk47;
+            const totalBullets = armory.bullets;
+            const squadShooters = myPieces.filter((pc) => canRoleUseGun(pc.role));
+            const sameSideTargetsCount = ownsGun
+              ? squadShooters.reduce(
+                  (sum, pc) =>
+                    sum + getShootableTargetsForPiece(game, humanPlayer?.id ?? 0, pc.id).length,
+                  0,
+                )
+              : 0;
+            const shootBtnEnabled = Boolean(canBuyOrUpgrade && ownsGun && squadShooters.length > 0);
             return (
               <button
                 type="button"
@@ -2435,10 +3431,14 @@ export default function App() {
                 }}
                 title={
                   !ownsGun
-                    ? 'Buy a Gun for your Pimp or Kingpin in 💰 Buy first'
-                    : !canBuyOrUpgrade
-                      ? 'Strict rule: Shoot Outsider must be clicked BEFORE drawing a card (1 shot ends turn)'
-                      : 'Shoot 1 rival on the same side before drawing (ends turn immediately)'
+                    ? 'Buy a Squad Gun ($3,000) or Squad AK-47 ($6,000) in 💰 Buy — shared by Pimps, Bodyguards, Bottom Bitches & Kingpins'
+                    : squadShooters.length === 0
+                      ? 'You must have a Pimp, Bodyguard, Bottom Bitch, or Kingpin on a side to use a gun (H.I.T.s & Hoes cannot)'
+                      : !canBuyOrUpgrade
+                        ? 'Strict rule: Shoot Outsider must be clicked BEFORE drawing a card (ends turn immediately)'
+                        : ownsAk47
+                          ? 'Your Pimp, BG, BB, or Kingpin on a side can fire your shared AK-47 at up to 3 different same-side rivals before drawing (ends turn immediately)'
+                          : 'Your Pimp, BG, BB, or Kingpin on a side can shoot 1 rival on that same side before drawing (ends turn immediately)'
                 }
                 className={`mt-2.5 flex min-h-[48px] w-full flex-wrap items-center justify-between gap-2 rounded-[12px] border-2 px-4 py-2.5 text-left transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 ${
                   shootBtnEnabled
@@ -2447,21 +3447,139 @@ export default function App() {
                 }`}
               >
                 <span className="flex items-center gap-2 text-sm font-black uppercase tracking-wide">
-                  <span>🔫</span>
-                  <span>Shoot Outsider</span>
+                  <span>{ownsAk47 ? '🔥' : '🔫'}</span>
+                  <span>{ownsAk47 ? 'Shoot Outsider (AK-47 · 3x)' : 'Shoot Outsider'}</span>
                 </span>
                 <span className="font-mono text-[11px] font-extrabold text-[#fca5a5]">
                   {!canBuyOrUpgrade
                     ? 'Before Draw Only'
                     : !ownsGun
-                      ? 'Need Gun (in 💰 Buy)'
-                      : `${totalBullets > 0 ? `${totalBullets} Bullet${totalBullets === 1 ? '' : 's'} Ready` : `$${GAME_CONFIG.BULLET_COST} Bullet`} · ${
-                          sameSideTargetsCount > 0
-                            ? `${sameSideTargetsCount} Same-Side Target${sameSideTargetsCount === 1 ? '' : 's'}`
-                            : 'No Same-Side Target'
-                        } · Ends Turn`}
+                      ? 'Need Squad Gun / AK-47 (in 💰 Buy)'
+                      : squadShooters.length === 0
+                        ? 'Need Pimp, BG, BB, or Kingpin'
+                        : `${totalBullets > 0 ? `${totalBullets} Shared Bullet${totalBullets === 1 ? '' : 's'}` : `$${GAME_CONFIG.BULLET_COST} Bullet`} · ${
+                            sameSideTargetsCount > 0
+                              ? `${sameSideTargetsCount} Same-Side Target${sameSideTargetsCount === 1 ? '' : 's'}`
+                              : 'No Same-Side Target'
+                          } · Ends Turn`}
                 </span>
               </button>
+            );
+          })()}
+
+          {(() => {
+            const avail = humanPlayer ? getDriveByAvailability(game, humanPlayer.id) : null;
+            const driveByEnabled = Boolean(canBuyOrUpgrade && avail?.canDriveBy);
+            return (
+              <button
+                type="button"
+                disabled={!driveByEnabled}
+                onClick={() => {
+                  if (!driveByEnabled) return;
+                  setRidingCarPieceId(null);
+                  setShowDriveByModal(true);
+                }}
+                title={
+                  !canBuyOrUpgrade
+                    ? 'Strict rule: Drive-By must be done BEFORE your turn (before drawing a card)'
+                    : avail?.reason
+                      ? avail.reason
+                      : `Pay $${GAME_CONFIG.DRIVE_BY_COST.toLocaleString()}, hop in the car with your AK-47, blast 3 different rivals on another side, and skirt back laughing! (Ends Turn)`
+                }
+                className={`mt-2.5 flex min-h-[48px] w-full flex-wrap items-center justify-between gap-2 rounded-[12px] border-2 px-4 py-2.5 text-left transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 ${
+                  driveByEnabled
+                    ? 'border-[#fb923c] bg-gradient-to-r from-[#4a1c0a] via-[#3a1216] to-[#230e19] text-white shadow-[0_6px_22px_rgba(251,146,60,0.28)] hover:brightness-110'
+                    : 'border-[#2f3447] bg-[#181b26] text-[#98a0b8]'
+                }`}
+              >
+                <span className="flex items-center gap-2 text-sm font-black uppercase tracking-wide">
+                  <span>🚗🔥</span>
+                  <span>Drive-By (${GAME_CONFIG.DRIVE_BY_COST.toLocaleString()} · AK-47 · 3 Shots)</span>
+                </span>
+                <span className="font-mono text-[11px] font-extrabold text-[#fdba74]">
+                  {!canBuyOrUpgrade
+                    ? 'Before Draw Only'
+                    : avail?.reason
+                      ? avail.reason
+                      : `-$${GAME_CONFIG.DRIVE_BY_COST.toLocaleString()} · ${avail?.armory.bullets ?? 0} Bullets · ${avail?.eligibleSides.length ?? 0} Side${avail?.eligibleSides.length === 1 ? '' : 's'} Ready · Ends Turn`}
+                </span>
+              </button>
+            );
+          })()}
+
+          {humanPlayer && isHumanTurn && game.phase !== 'GAME_OVER' && (() => {
+            const fare = GAME_CONFIG.TAXI_RIDE_COST;
+            const bookedTaxiPiece =
+              game.activeTaxiPieceId !== null && game.activeTaxiPieceId !== undefined
+                ? myPieces.find((pc) => pc.id === game.activeTaxiPieceId)
+                : undefined;
+            const canBookTaxi = Boolean(
+              canBuyOrUpgrade &&
+                myPieces.length > 0 &&
+                (bookedTaxiPiece || humanPlayer.cash >= fare),
+            );
+            return (
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!canBookTaxi}
+                  onClick={() => {
+                    if (!canBookTaxi) return;
+                    setRidingCarPieceId(null);
+                    setShowTaxiCharModal(true);
+                  }}
+                  title={
+                    !canBuyOrUpgrade
+                      ? 'Strict rule: Book your $250 Taxi Ride BEFORE drawing a card'
+                      : bookedTaxiPiece
+                        ? 'Your $250 taxi is booked — draw a card to ride, or tap to switch riders'
+                        : humanPlayer.cash < fare
+                          ? `Need $${fare} to take a taxi ride`
+                          : `Pay $${fare}, pick a piece, then draw a card and ride to any open side (ends turn)`
+                  }
+                  className={`flex min-h-[48px] flex-1 flex-wrap items-center justify-between gap-2 rounded-[12px] border-2 px-4 py-2.5 text-left transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 ${
+                    bookedTaxiPiece
+                      ? 'border-[#facc15] bg-gradient-to-r from-[#3a2c07] via-[#261f09] to-[#1a1710] text-white shadow-[0_6px_22px_rgba(250,204,21,0.3)] hover:brightness-110'
+                      : canBookTaxi
+                        ? 'border-[#facc15]/80 bg-gradient-to-r from-[#2e2408] via-[#201b0c] to-[#161923] text-white shadow-[0_6px_18px_rgba(250,204,21,0.18)] hover:brightness-110'
+                        : 'border-[#2f3447] bg-[#181b26] text-[#98a0b8]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 text-sm font-black uppercase tracking-wide">
+                    <span>🚕</span>
+                    <span>
+                      {bookedTaxiPiece
+                        ? `${getPieceDisplayName(bookedTaxiPiece, ROLE_META[bookedTaxiPiece.role].label)} in Taxi ($${fare} Paid)`
+                        : `Take a Ride ($${fare})`}
+                    </span>
+                  </span>
+                  <span className="font-mono text-[11px] font-extrabold text-[#fde047]">
+                    {bookedTaxiPiece
+                      ? 'Draw Your Card to Ride →'
+                      : !canBuyOrUpgrade
+                        ? 'Before Draw Only'
+                        : humanPlayer.cash < fare
+                          ? `Need $${fare}`
+                          : 'Pick Piece · Any Side · Ends Turn'}
+                  </span>
+                </button>
+                {bookedTaxiPiece && canBuyOrUpgrade && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGame((prev) => {
+                        const next = cloneState(prev);
+                        cancelTaxiRideForPlayer(next, humanPlayer.id);
+                        return next;
+                      });
+                      triggerToast(`Stepped out of taxi ($${fare} refunded)`, 'info');
+                    }}
+                    className="min-h-[48px] rounded-[12px] border border-[#facc15]/45 bg-[#1b1a14] px-3.5 text-xs font-extrabold text-[#fde047] hover:border-[#facc15] hover:text-white"
+                  >
+                    Step Out (+${fare})
+                  </button>
+                )}
+              </div>
             );
           })()}
 
@@ -2582,102 +3700,9 @@ export default function App() {
           )}
         </section>
 
-        {/* Active Pieces Selector (scroll target after human draws card) */}
-        <section
-          id="your-pieces"
-          className="mb-2.5 scroll-mt-24 rounded-[12px] border border-[#2f3447] bg-[#161923] px-3 py-2.5"
-        >
-          <h2 className="mb-2 text-[12.5px] font-extrabold text-[#f5b942]">
-            Your Active Pieces (Tap to Select &amp; Jump to Quadrant)
-          </h2>
-          {myPieces.length === 0 ? (
-            <div className="text-[12px] text-[#98a0b8]">No active pieces remaining.</div>
-          ) : (
-            <div className="space-y-1.5">
-              {myPieces.map((pc) => {
-                const meta = ROLE_META[pc.role];
-                const isSel = selectedPiece?.id === pc.id;
-                const jobsHere = (humanPlayer?.sideJobs[pc.side] ?? []).filter(
-                  (j) => j.pieceId === pc.id,
-                ).length;
-                const artTheme = humanPlayer?.crewTheme ?? pc.side;
-                const art = getPieceArtwork(artTheme, pc.role);
-                const displayName = getPieceDisplayName(pc, meta.label);
-                return (
-                  <div
-                    key={pc.id}
-                    className={`flex w-full flex-wrap items-center justify-between gap-2 rounded-[9px] border px-2.5 py-2 text-left text-[12px] transition-colors ${
-                      isSel
-                        ? 'border-[#f5b942] bg-[#2a2417]'
-                        : 'border-[#2f3447] bg-[#1f2330] hover:border-[#4b5370]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setGame((prev) => ({ ...prev, selectedPieceId: pc.id }));
-                        scrollToQuadrant(pc.side);
-                      }}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left font-extrabold text-white focus:outline-none"
-                    >
-                      {art ? (
-                        <img
-                          src={art}
-                          alt={displayName}
-                          className="h-11 w-auto shrink-0 object-contain drop-shadow-[0_3px_5px_rgba(0,0,0,0.85)]"
-                        />
-                      ) : (
-                        <span aria-hidden="true" className="text-[16px] leading-none">
-                          {meta.icon}
-                        </span>
-                      )}
-                      <span className="truncate">{displayName}</span>
-                      {pc.customName?.trim() && (
-                        <span className="rounded bg-black/35 px-1.5 py-0.5 text-[10px] font-bold text-[#fde047]">
-                          {meta.short}
-                        </span>
-                      )}
-                      <span className="text-[#98a0b8]">·</span>
-                      <span className="font-mono text-[#d3d9eb]">
-                        {pc.side} {pc.coord}
-                      </span>
-                    </button>
-                    <span className="flex flex-wrap items-center gap-1.5">
-                      {pc.hasGun && (
-                        <span className="rounded-[5px] border border-[#f5b942]/50 bg-[#2a2211] px-1.5 py-0.5 font-mono text-[10px] font-black text-[#fde047]">
-                          🔫 Armed
-                          {(pc.bullets ?? 0) > 0
-                            ? ` · ${pc.bullets} Bullet${pc.bullets === 1 ? '' : 's'}`
-                            : ''}
-                        </span>
-                      )}
-                      <span className="rounded-[5px] bg-[#2f354b] px-2 py-0.5 font-mono text-[10.5px] font-bold tabular-nums text-[#f3f5fa]">
-                        Shots: {pc.shots}/{GAME_CONFIG.MAX_SHOTS}
-                      </span>
-                      {jobsHere > 0 && (
-                        <span className="rounded-[5px] border border-[#f5b942]/45 bg-[#f5b942]/15 px-2 py-0.5 font-mono text-[10.5px] font-bold tabular-nums text-[#f5b942]">
-                          {pc.side} Jobs: {jobsHere}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setCharCustomizer({ mode: 'edit', piece: pc })}
-                        title="Rename this character"
-                        className="rounded-[7px] border border-[#f5b942]/65 bg-[#2a2212] px-2.5 py-1 text-[10.5px] font-black text-[#fde047] hover:bg-[#3a2f18] active:scale-95"
-                      >
-                        ✏️ Name
-                      </button>
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
         {/* Legend + Position BG Banner + 4 Board Quadrants */}
-        <section className="mb-2.5 rounded-[12px] border border-[#2f3447] bg-[#161923] p-2.5">
-          <div className="mb-2.5 flex flex-wrap gap-1.5 border-b border-[#2f3447] pb-2">
+        <section className="mb-2.5 rounded-2xl border-2 border-[#f5b942]/30 bg-gradient-to-b from-[#161a2e] via-[#0e111d] to-[#1a1026] p-2.5 shadow-[0_18px_50px_rgba(0,0,0,0.75)]">
+          <div className="mb-2.5 flex flex-wrap gap-1.5 border-b border-white/10 pb-2">
             {(
               [
                 ['Pimp', 'Pimp'],
@@ -2698,12 +3723,12 @@ export default function App() {
             ))}
           </div>
 
-          {game.phase === 'POSITIONING_BG' && game.positioningBg && (
+          {game.phase === 'POSITIONING_BG' && game.positioningBg && isHumanTurn && (
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#38bdf8] bg-[#132535] px-3 py-2 text-[12px]">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-bold text-[#7dd3fc]">
                   Position Bodyguard: tap any square on any side to move your BG from{' '}
-                  {game.positioningBg.side}.
+                  {game.positioningBg.side} (turn ends immediately — no square effect).
                 </span>
                 {game.positioningBg.bgIds.length > 1 && (
                   <div className="flex items-center gap-1">
@@ -2762,7 +3787,7 @@ export default function App() {
           >
             <div
               ref={boardStageRef}
-              className="relative"
+              className="relative px-1 pb-8 pt-2"
               style={{
                 transformOrigin: '0 0',
                 transform: `translate3d(${boardCamera.tx}px, ${boardCamera.ty}px, 0) scale3d(${boardCamera.scale}, ${boardCamera.scale}, 1)`,
@@ -2778,13 +3803,22 @@ export default function App() {
                 hiddenPieceId={
                   flyingAnim?.pieceId ??
                   carBoarding?.pieceId ??
-                  bossConfrontation?.data.bossPieceId ??
                   null
                 }
                 hiddenPieceIds={
-                  shootout
-                    ? [shootout.data.shooterPieceId, shootout.data.targetPieceId]
-                    : null
+                  bossConfrontation
+                    ? [
+                        bossConfrontation.data.bossPieceId,
+                        bossConfrontation.data.victimPieceId,
+                      ]
+                    : shootout
+                      ? [shootout.data.shooterPieceId, shootout.data.targetPieceId]
+                      : driveBy
+                        ? [
+                            driveBy.data.shooterPieceId,
+                            ...driveBy.data.targets.map((t) => t.pieceId),
+                          ]
+                        : null
                 }
                 cryingPieceId={cryingPieceId}
                 punchedPieceId={punchedPieceId}
@@ -2809,6 +3843,34 @@ export default function App() {
                   onComplete={() => {
                     const finish = shootout.onFinish;
                     setShootout(null);
+                    setBoardCamera({ tx: 0, ty: 0, scale: 1, transitionMs: 420 });
+                    finish();
+                  }}
+                />
+              )}
+              {driveBy && (
+                <DriveByOverlay
+                  data={driveBy.data}
+                  onArriveAtTargetSide={() => {
+                    scrollToQuadrant(driveBy.data.targetSide, 460);
+                  }}
+                  onShotImpact={() => {
+                    setBoardShakeKey((k) => (k ?? 0) + 1);
+                    window.setTimeout(() => setBoardShakeKey(null), 420);
+                  }}
+                  onSkirtBackStart={() => {
+                    const homeCam = computeBoardCamera(
+                      driveBy.data.fromX,
+                      driveBy.data.fromY,
+                      1.18,
+                      1400,
+                    );
+                    if (homeCam) setBoardCamera(homeCam);
+                    scrollToQuadrant(driveBy.data.fromSide, 900);
+                  }}
+                  onComplete={() => {
+                    const finish = driveBy.onFinish;
+                    setDriveBy(null);
                     setBoardCamera({ tx: 0, ty: 0, scale: 1, transitionMs: 420 });
                     finish();
                   }}
@@ -2847,7 +3909,7 @@ export default function App() {
         </section>
       </main>
 
-      {/* Floating Bottom Bar: ↑ Players & Draw always visible; End Turn only during human turns */}
+      {/* Floating Bottom Bar: ↑ Players & Draw + Check Money always accessible */}
       <div className="pointer-events-none fixed inset-x-0 bottom-3 z-30 mx-auto flex max-w-[980px] items-center justify-between px-3">
         <button
           type="button"
@@ -2857,16 +3919,15 @@ export default function App() {
           ↑ Players &amp; Draw
         </button>
 
-        {isHumanTurn && (
-          <button
-            type="button"
-            onClick={handleEndTurn}
-            disabled={!canEndTurn}
-            className="pointer-events-auto rounded-[10px] bg-[#e74c3c] px-4 py-2.5 text-[12.5px] font-extrabold text-white shadow-xl transition-transform hover:bg-[#ef5d4f] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            End Turn
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => setShowCheckMoneyModal(true)}
+          title="Check cash balances for all players"
+          className="pointer-events-auto flex items-center gap-1.5 rounded-[10px] border border-emerald-400/75 bg-emerald-950/95 px-4 py-2.5 text-[12.5px] font-black uppercase tracking-wide text-emerald-200 shadow-xl backdrop-blur-sm transition-all hover:border-emerald-300 hover:bg-emerald-900 active:scale-[0.97]"
+        >
+          <span>💵</span>
+          <span>Check Money</span>
+        </button>
       </div>
 
       {/* AI Auto Card Flash — big, bold, shiny, zero buttons */}
@@ -2965,7 +4026,8 @@ export default function App() {
       })()}
 
       {/* 4-Card Mystery Fate Picker (Human move landing reveal) */}
-      {game.pendingMystery &&
+      {isHumanTurn &&
+        game.pendingMystery &&
         game.phase === 'AWAITING_CHOICE' &&
         !bossConfrontation &&
         !celebration &&
@@ -3014,7 +4076,7 @@ export default function App() {
         })()}
 
       {/* Interactive Choice Modals (Cab, Shoot, Rob, Kidnap, Persuade) */}
-      {game.modal && game.phase === 'AWAITING_CHOICE' && !aiDrawPrompt && !resultPopup && !game.pendingMystery && (
+      {isHumanTurn && game.modal && game.phase === 'AWAITING_CHOICE' && !aiDrawPrompt && !resultPopup && !game.pendingMystery && (
         <ModalDialog
           title={game.modal.title}
           description={game.modal.description}
@@ -3047,27 +4109,80 @@ export default function App() {
           const payouts = game.pendingJobPayouts;
           const totalPaid = payouts.reduce((sum, ev) => sum + ev.amount, 0);
           const first = payouts[0];
-          const isCpuPayout = first.isCpu;
+          const isRemoteOrCpu = first.isCpu || (Boolean(activeRoom) && first.playerId !== humanPlayer?.id);
           const finalCash = payouts[payouts.length - 1].newCash;
           return (
             <CelebrationModal
               variant="job"
-              title={isCpuPayout ? `PAYDAY! ${first.playerName} Got Paid!` : 'PAYDAY! You Got Paid!'}
-              subtitle="🎈 Every 4 Turns — Periodic Job Cash In! 🎈"
+              title={isRemoteOrCpu ? `PAYDAY! ${first.playerName} Got Paid!` : 'PAYDAY! You Got Paid!'}
+              subtitle="🎈 Turn Started — Periodic Job Cash In! 🎈"
               items={[
-                ...payouts.map(
-                  (ev) =>
-                    `${ROLE_META[ev.role].icon} ${ev.playerName} · ${ev.pieceName} (${ev.side}): ${ev.jobLabel} → +$${ev.amount.toLocaleString()}!`,
+                ...payouts.map((ev) =>
+                  ev.turfCut
+                    ? `${ROLE_META[ev.role].icon} ${ev.playerName} · ${ev.pieceName} (${ev.side}): ${ev.jobLabel} → +$${ev.amount.toLocaleString()} (👑 15% Turf Cut -$${ev.turfCut.cutAmount.toLocaleString()} to ${ev.turfCut.ownerName})`
+                    : `${ROLE_META[ev.role].icon} ${ev.playerName} · ${ev.pieceName} (${ev.side}): ${ev.jobLabel} → +$${ev.amount.toLocaleString()}!`,
                 ),
                 `💵 Total Paid: +$${totalPaid.toLocaleString()} · New Cash: ${formatMoney(finalCash)}`,
               ]}
               accentColor="#4ade80"
-              buttonLabel={isCpuPayout ? 'Awesome!' : 'Awesome! Keep Playing'}
-              autoCloseMs={isCpuPayout ? 3800 : undefined}
+              buttonLabel={isRemoteOrCpu ? 'Awesome!' : 'Awesome! Keep Playing'}
+              autoCloseMs={isRemoteOrCpu ? 3800 : undefined}
               onContinue={() => {
                 setGame((prev) =>
                   prev.pendingJobPayouts ? { ...prev, pendingJobPayouts: null } : prev,
                 );
+              }}
+            />
+          );
+        })()}
+
+      {/* Turf Takeover / Turf Shift Acknowledgment Pop-up */}
+      {!showIntro &&
+        !showNewGameDraft &&
+        !celebration &&
+        !resultPopup &&
+        !bossConfrontation &&
+        !shootout &&
+        !driveBy &&
+        !streetShowdown &&
+        !game.pendingMystery &&
+        !(game.pendingJobPayouts && game.pendingJobPayouts.length > 0) &&
+        turfShiftQueue.length > 0 &&
+        (() => {
+          const ev = turfShiftQueue[0];
+          const isFlipped = Boolean(ev.prevOwnerName);
+          const involvesHuman = !ev.newOwnerIsCpu || (Boolean(ev.prevOwnerName) && !ev.prevOwnerIsCpu);
+          const title = isFlipped
+            ? !ev.newOwnerIsCpu
+              ? `TURF TAKEOVER! ${ev.side.toUpperCase()} SIDE IS YOURS!`
+              : `TURF SHIFTED! ${ev.newOwnerName} TOOK ${ev.side.toUpperCase()} SIDE!`
+            : !ev.newOwnerIsCpu
+              ? `TURF LOCKED! YOU RUN ${ev.side.toUpperCase()} SIDE!`
+              : `TURF LOCKED! ${ev.newOwnerName} TOOK ${ev.side.toUpperCase()} SIDE!`;
+          const subtitle = isFlipped
+            ? `👑 ${ev.prevOwnerName} lost control → ${ev.newOwnerName} now owns ${ev.side} Side!`
+            : `👑 ${ev.newOwnerName} holds ${ev.crewCount} crew & dominates ${ev.side} Side!`;
+          const items = [
+            ...(ev.takeoverPaidAmount > 0 && ev.prevOwnerName
+              ? [
+                  `💸 Instant Takeover Payout: ${ev.prevOwnerName} owes ${ev.newOwnerName} $${ev.takeoverPaidAmount.toLocaleString()} immediately!`,
+                ]
+              : []),
+            `👑 Turf Owner: ${ev.newOwnerName} (${ev.crewCount} crew on ${ev.side} Side)`,
+            `🚨 Entry Tax: Rivals pay $${ev.tollAmount.toLocaleString()} when entering ${ev.side} Side`,
+            `💰 Turf Cut: 15% of every dollar rivals earn on ${ev.side} Side goes to ${ev.newOwnerName}`,
+          ];
+          return (
+            <CelebrationModal
+              variant="crew"
+              title={title}
+              subtitle={subtitle}
+              items={items}
+              accentColor={ev.newOwnerColor}
+              buttonLabel={!ev.newOwnerIsCpu ? 'Claim Turf!' : 'Got It!'}
+              autoCloseMs={!involvesHuman ? 3800 : undefined}
+              onContinue={() => {
+                setTurfShiftQueue((q) => q.slice(1));
               }}
             />
           );
@@ -3080,31 +4195,40 @@ export default function App() {
           buySide={buySide}
           selectedCoord={selectedPiece?.coord}
           pieces={myPieces}
-          onBuyPiece={(role) => {
-            const cost = getBuyCost(buySide, role);
+          onBuyPiece={(role, targetSide) => {
+            const cost = getBuyCost(targetSide, role);
             if (humanPlayer.cash < cost || gameRef.current.phase !== 'NEED_DRAW') return;
             setShowBuyModal(false);
-            setCharCustomizer({ mode: 'buy', role, side: buySide, cost });
+            setCharCustomizer({ mode: 'buy', role, side: targetSide, cost });
           }}
           onCustomizeOwnedPiece={(piece) => {
             setShowBuyModal(false);
             setCharCustomizer({ mode: 'edit', piece });
           }}
-          onBuyGun={(pieceId) => {
+          onBuyGun={(targetSide) => {
             if (gameRef.current.phase !== 'NEED_DRAW') return;
             setGame((prev) => {
               if (prev.phase !== 'NEED_DRAW') return prev;
               const next = cloneState(prev);
-              buyGunForPiece(next, humanPlayer.id, pieceId);
+              buyGunForPlayer(next, humanPlayer.id);
               return next;
             });
           }}
-          onBuyBullet={(pieceId) => {
+          onBuyAk47={() => {
             if (gameRef.current.phase !== 'NEED_DRAW') return;
             setGame((prev) => {
               if (prev.phase !== 'NEED_DRAW') return prev;
               const next = cloneState(prev);
-              buyBulletForPiece(next, humanPlayer.id, pieceId);
+              buyAk47ForPlayer(next, humanPlayer.id);
+              return next;
+            });
+          }}
+          onBuyBullet={() => {
+            if (gameRef.current.phase !== 'NEED_DRAW') return;
+            setGame((prev) => {
+              if (prev.phase !== 'NEED_DRAW') return prev;
+              const next = cloneState(prev);
+              buyBulletForPlayer(next, humanPlayer.id);
               return next;
             });
           }}
@@ -3128,6 +4252,7 @@ export default function App() {
             setShowBuyModal(false);
             setCarCustomizerMode('edit');
           }}
+          onToast={triggerToast}
           onClose={() => setShowBuyModal(false)}
         />
       )}
@@ -3157,11 +4282,95 @@ export default function App() {
               });
             });
           }}
+          onShootTargets={(shooterPieceId, targetPieceIds) => {
+            if (gameRef.current.phase !== 'NEED_DRAW') return;
+            const snap = gameRef.current;
+            const shooter = snap.pieces.find((pc) => pc.id === shooterPieceId);
+            if (!shooter) return;
+            const maxTargets = getSquadArmory(snap, snap.players[humanPlayer.id]).hasAk47
+              ? GAME_CONFIG.AK47_MAX_TARGETS
+              : 1;
+            const uniqueIds = Array.from(new Set(targetPieceIds)).slice(0, maxTargets);
+            const targets = uniqueIds
+              .map((id) => snap.pieces.find((pc) => pc.id === id))
+              .filter((pc): pc is Piece => Boolean(pc));
+            if (targets.length === 0) return;
+
+            setShowShootModal(false);
+            setGame((prev) => ({ ...prev, phase: 'AWAITING_CHOICE' }));
+            const runBurst = (idx: number) => {
+              const tgt = targets[idx];
+              if (!tgt) {
+                setGame((prev) => {
+                  const next = cloneState(prev);
+                  next.phase = 'NEED_DRAW';
+                  buyBulletAndShootTargets(
+                    next,
+                    humanPlayer.id,
+                    shooterPieceId,
+                    targets.map((t) => t.id),
+                    { silentSfx: true },
+                  );
+                  return next;
+                });
+                return;
+              }
+              launchShootout(snap, shooter, tgt, () => runBurst(idx + 1));
+            };
+            scrollToQuadrant(shooter.side, 480, () => runBurst(0));
+          }}
           onOpenBuyShop={() => {
             setShowShootModal(false);
             setShowBuyModal(true);
           }}
           onClose={() => setShowShootModal(false)}
+        />
+      )}
+
+      {showDriveByModal && canBuyOrUpgrade && humanPlayer && (
+        <DriveByModal
+          game={game}
+          player={humanPlayer}
+          selectedPieceId={game.selectedPieceId}
+          onLaunchDriveBy={(shooterPieceId, targetSide, targetPieceIds) => {
+            if (gameRef.current.phase !== 'NEED_DRAW') return;
+            const snap = gameRef.current;
+            const shooter = snap.pieces.find((pc) => pc.id === shooterPieceId);
+            if (!shooter) return;
+            const uniqueIds = Array.from(new Set(targetPieceIds)).slice(
+              0,
+              GAME_CONFIG.AK47_MAX_TARGETS,
+            );
+            const targets = uniqueIds
+              .map((id) => snap.pieces.find((pc) => pc.id === id))
+              .filter((pc): pc is Piece => Boolean(pc));
+            if (targets.length !== GAME_CONFIG.AK47_MAX_TARGETS) return;
+
+            setShowDriveByModal(false);
+            setGame((prev) => ({ ...prev, phase: 'AWAITING_CHOICE' }));
+            scrollToQuadrant(targetSide, 480, () => {
+              launchDriveBy(snap, shooter, targetSide, targets, () => {
+                setGame((prev) => {
+                  const next = cloneState(prev);
+                  next.phase = 'NEED_DRAW';
+                  executeDriveByForPlayer(
+                    next,
+                    humanPlayer.id,
+                    shooterPieceId,
+                    targetSide,
+                    uniqueIds,
+                    { silentSfx: true },
+                  );
+                  return next;
+                });
+              });
+            });
+          }}
+          onOpenBuyShop={() => {
+            setShowDriveByModal(false);
+            setShowBuyModal(true);
+          }}
+          onClose={() => setShowDriveByModal(false)}
         />
       )}
 
@@ -3335,40 +4544,71 @@ export default function App() {
                 for the entire match (currently <strong className="text-white">Deck #{activeDeckEdition.id}: {activeDeckEdition.name}</strong>).
               </li>
               <li>
-                <strong className="text-white">Guns &amp; $700 Bullets (Same Side Only):</strong> A{' '}
-                <strong className="text-[#f5b942]">Pimp or Kingpin</strong> can buy a gun before
-                drawing: North ${GUN_COST.North.toLocaleString()}, South $
-                {GUN_COST.South.toLocaleString()}, West ${GUN_COST.West.toLocaleString()}, East $
-                {GUN_COST.East.toLocaleString()}, plus{' '}
-                <strong className="text-[#ff8a80]">${GAME_CONFIG.BULLET_COST} bullets</strong>. When
-                you own a gun, tap <strong className="text-white">🔫 Shoot Outsider</strong>{' '}
-                <strong className="text-[#f5b942]">BEFORE drawing a card</strong> to shoot 1 rival
-                Bottom Bitch, Pimp, Kingpin, or Bodyguard{' '}
+                <strong className="text-white">Squad Armory (Guns, AK-47 &amp; $700 Bullets):</strong>{' '}
+                Weapons and bullets belong to your <strong className="text-white">whole squad</strong> —
+                you must have a <strong className="text-[#f5b942]">Pimp, Bodyguard, Bottom Bitch, or Kingpin</strong>{' '}
+                on that side to use a gun (<strong className="text-white">H.I.T.s &amp; Hoes cannot use guns</strong>). Buy a{' '}
+                <strong className="text-white">Gun for ${GAME_CONFIG.GUN_FLAT_COST.toLocaleString()}</strong>{' '}
+                (flat price on every side) or an{' '}
+                <strong className="text-[#fb923c]">AK-47 for ${GAME_CONFIG.AK47_COST.toLocaleString()}</strong>{' '}
+                (or both) before drawing, plus{' '}
+                <strong className="text-[#ff8a80]">${GAME_CONFIG.BULLET_COST} shared bullets</strong>. When
+                armed, tap <strong className="text-white">Shoot Outsider</strong>{' '}
+                <strong className="text-[#f5b942]">BEFORE drawing a card</strong> to hit rival
+                Bottom Bitches, Pimps, Kingpins, or Bodyguards{' '}
                 <strong className="text-white">on the exact same side</strong> (never across sides).
-                You only shoot <strong className="text-white">1 time</strong> and your turn ends
-                immediately — no card draw!
+                A standard Gun shoots <strong className="text-white">1 rival</strong>; an{' '}
+                <strong className="text-[#fb923c]">AK-47 shoots up to 3 different rivals</strong>{' '}
+                on that side in one turn (you <strong className="text-white">cannot shoot the same person more than once</strong>{' '}
+                in that burst). Your turn ends immediately — no card draw! If your shot eliminates a
+                rival player, you <strong className="text-emerald-300">inherit all their cash</strong>{' '}
+                and <strong className="text-[#fde047]">all their remaining pieces switch to your color</strong>.
               </li>
               <li>
-                <strong className="text-white">Custom Pimp Mobile ($10,000):</strong> Anyone can
-                buy their custom car in <strong className="text-[#f5b942]">Buy</strong> before
-                drawing for <strong className="text-[#7dd3fc]">$10,000</strong>. Once you own a car,
+                <strong className="text-white">
+                  AK-47 Drive-By (${GAME_CONFIG.DRIVE_BY_COST.toLocaleString()} · 3 Bullets · Other Side):
+                </strong>{' '}
+                Before drawing a card, if your squad owns the{' '}
+                <strong className="text-[#fb923c]">AK-47</strong>, has{' '}
+                <strong className="text-white">3+ shared bullets loaded</strong>, and pays{' '}
+                <strong className="text-white">${GAME_CONFIG.DRIVE_BY_COST.toLocaleString()}</strong>,
+                tap <strong className="text-[#fdba74]">🚗🔥 Drive-By</strong> to raid{' '}
+                <strong className="text-white">another side you&apos;re not currently on</strong>{' '}
+                that has at least <strong className="text-white">3 shootable enemies</strong>. Pick
+                3 different targets, blast them one by one, and skirt back to your spot laughing
+                (costs ${GAME_CONFIG.DRIVE_BY_COST.toLocaleString()} + 3 bullets and ends your turn
+                immediately).
+              </li>
+              <li>
+                <strong className="text-white">
+                  Custom Pimp Mobile (${GAME_CONFIG.CAR_BUY_COST.toLocaleString()}):
+                </strong>{' '}
+                Anyone can buy their custom car in <strong className="text-[#f5b942]">Buy</strong>{' '}
+                before drawing for{' '}
+                <strong className="text-[#7dd3fc]">
+                  ${GAME_CONFIG.CAR_BUY_COST.toLocaleString()}
+                </strong>
+                . Once you own a car,
                 after flipping any card you can pick any piece in the popup and drive straight to
                 that card on <strong className="text-white">any side of the board</strong> (turn
                 ends immediately, no square action).
               </li>
               <li>
-                <strong className="text-white">Cab Spots:</strong> Optional! Stay on your side for{' '}
-                <strong className="text-emerald-300">free ($0)</strong>, taxi to a neighboring side
-                (<strong className="text-[#f5b942]">$10</strong>), or taxi to the opposite side (
-                <strong className="text-[#f5b942]">$20</strong>). Taking a taxi puts you on the same
-                coordinate on the new side, <strong className="text-[#ff8a80]">forfeits</strong> any
-                job that piece had on the old side, and ends your turn immediately.
+                <strong className="text-white">Taxi Ride (${GAME_CONFIG.TAXI_RIDE_COST} Flat Fare):</strong>{' '}
+                Before drawing a card, tap <strong className="text-[#fde047]">🚕 Take a Ride ($250)</strong>,
+                pay <strong className="text-white">${GAME_CONFIG.TAXI_RIDE_COST}</strong>, and pick which
+                crew piece you want to move. Next, draw a card and choose{' '}
+                <strong className="text-white">any open side of the board</strong> for that square.
+                Leaving a side <strong className="text-[#ff8a80]">forfeits</strong> that piece&apos;s
+                jobs on the old side, and your turn ends immediately (no square outcome). All old
+                cab cards have been removed from the deck.
               </li>
               <li>
                 <strong className="text-white">Same-Side Specials:</strong> Shoot Outsider (needs
                 BG on side; hits BG/Kingpin/Pimp/BB), Rob Outsider ($500 from rival on side), Kidnap
                 Outsider (removes rival piece on side), Position Bodyguard (move BG on side anywhere
-                on any side), Persuade Hoe (Kingpin converts rival HIT/Hoe/BB on side).
+                on any side — turn ends, no square effect), Persuade Hoe (Kingpin converts rival
+                HIT/Hoe/BB on side).
               </li>
               <li>
                 <strong className="text-white">Dice Roll &amp; Draft:</strong> Hit{' '}
@@ -3385,6 +4625,23 @@ export default function App() {
                 {GAME_CONFIG.MAX_SHOTS} shots or kidnapped) or hit{' '}
                 {formatMoney(GAME_CONFIG.DEBT_LIMIT)} debt and you&apos;re out—all remaining pieces
                 come off the board.
+              </li>
+              <li>
+                <strong className="text-white">Turf Dominance (3+ Crew):</strong> Hold{' '}
+                <strong className="text-[#f5b942]">3 or more crew</strong> on any side (and more
+                than any rival there) to lock down that side. Rivals pay a{' '}
+                <strong className="text-white">
+                  ${TURF_TOLL_RATES.North.toLocaleString()} Street Tax on entry
+                </strong>{' '}
+                on every side, plus{' '}
+                <strong className="text-amber-300">
+                  15% of any money their crew earns on your turf
+                </strong>
+                . If you take over a rival&apos;s turf by outnumbering them, the previous owner{' '}
+                <strong className="text-emerald-300">
+                  instantly pays you ${TURF_TOLL_RATES.North.toLocaleString()}
+                </strong>{' '}
+                (even into debt)!
               </li>
               <li>
                 <strong className="text-white">Install on Phone:</strong> Tap{' '}
@@ -3443,23 +4700,90 @@ export default function App() {
 
       {showIntro && (
         <IntroSplashScreen
+          pendingInviteCode={pendingInviteCode}
+          onlineYourTurnCount={onlineYourTurnCount}
+          savedGameMeta={latestSavedMeta}
+          savedSlotCount={savedSlotCount}
+          onResumeGame={handleResumeGame}
+          onLoadGame={() => setSaveSlotsModalTab('load')}
           onStartGame={() => {
             setShowIntro(false);
             setShowNewGameDraft(true);
           }}
+          onOpenOnline={() => {
+            setShowOnlineModal(true);
+          }}
         />
       )}
 
-      {!showIntro && showNewGameDraft && (
+      {((!showIntro && showNewGameDraft && !activeRoom) || onlineDraftRoom) && (
         <NewGameDraftModal
           initialAiCount={aiCount}
           canClose={true}
           savedGameMeta={latestSavedMeta}
           savedSlotCount={savedSlotCount}
-          onResumeSavedGame={() => setSaveSlotsModalTab('load')}
+          onResumeSavedGame={handleResumeGame}
           onAiCountChange={setAiCount}
-          onCancel={() => setShowNewGameDraft(false)}
-          onComplete={handleCompleteNewGameDraft}
+          onCancel={() => {
+            setShowNewGameDraft(false);
+            setOnlineDraftRoom(null);
+          }}
+          onComplete={(slots) => {
+            if (onlineDraftRoom && authUser) {
+              void hostStartOnlineMatchWithDraft(onlineDraftRoom, authUser, slots)
+                .then((started) => {
+                  if (started) {
+                    setActiveRoom(started);
+                    setActiveRoomId(started.roomId);
+                    triggerToast(`Match "${started.name}" started!`);
+                  }
+                })
+                .catch((err) => {
+                  triggerToast(err instanceof Error ? err.message : 'Could not start match.', 'info');
+                });
+              setOnlineDraftRoom(null);
+            } else {
+              handleCompleteNewGameDraft(slots);
+            }
+          }}
+          onlineSeats={onlineDraftRoom?.seats ?? null}
+        />
+      )}
+
+      {showOnlineModal && (
+        <OnlineMultiplayerModal
+          user={authUser}
+          authReady={authReady}
+          myRooms={myOnlineRooms}
+          activeRoom={activeRoom}
+          pendingInviteCode={pendingInviteCode}
+          notificationPermission={notificationPermission}
+          onRequestNotifications={requestNotificationPermission}
+          onSelectRoom={(selected) => {
+            if (!selected) {
+              setActiveRoomId(null);
+              setActiveRoom(null);
+              lastSyncedSeqRef.current = -1;
+              return;
+            }
+            lastSyncedSeqRef.current = -1;
+            setActiveRoomId(selected.roomId);
+            setActiveRoom(selected);
+            if (selected.status === 'active' || selected.status === 'finished') {
+              setShowIntro(false);
+              setShowNewGameDraft(false);
+            }
+          }}
+          onClearInviteCode={() => {
+            setPendingInviteCode(null);
+            clearInviteRoomFromUrl();
+          }}
+          onStartDraft={(room) => {
+            setShowOnlineModal(false);
+            setOnlineDraftRoom(room);
+          }}
+          onClose={() => setShowOnlineModal(false)}
+          onToast={triggerToast}
         />
       )}
 
@@ -3468,11 +4792,126 @@ export default function App() {
           initialTab={saveSlotsModalTab}
           currentGame={game}
           slotMetas={slotMetas}
+          autoSaveMeta={getAutoSaveMeta()}
           onSaveToSlot={handleSaveToSlot}
           onLoadFromSlot={handleLoadFromSlot}
+          onLoadAutoSave={handleLoadAutoSave}
           onDeleteSlot={handleDeleteSlot}
           onClose={() => setSaveSlotsModalTab(null)}
         />
+      )}
+
+      {showActivePiecesModal && (
+        <ModalDialog
+          title={`👥 Your Active Pieces (${myPieces.length})`}
+          description="Tap any character to select them and jump straight to their quadrant, or rename them."
+          actions={[
+            {
+              label: 'Close',
+              variant: 'primary',
+              onClick: () => setShowActivePiecesModal(false),
+            },
+          ]}
+        >
+          {myPieces.length === 0 ? (
+            <div className="my-3 text-[13px] text-[#98a0b8]">No active pieces remaining.</div>
+          ) : (
+            <div className="my-3 max-h-[60vh] space-y-2 overflow-y-auto pr-0.5">
+              {myPieces.map((pc) => {
+                const meta = ROLE_META[pc.role];
+                const isSel = selectedPiece?.id === pc.id;
+                const jobsHere = (humanPlayer?.sideJobs[pc.side] ?? []).filter(
+                  (j) => j.pieceId === pc.id,
+                ).length;
+                const artTheme = humanPlayer?.crewTheme ?? pc.side;
+                const art = getPieceArtwork(artTheme, pc.role);
+                const displayName = getPieceDisplayName(pc, meta.label);
+                return (
+                  <div
+                    key={pc.id}
+                    className={`flex w-full flex-wrap items-center justify-between gap-2 rounded-[10px] border px-2.5 py-2 text-left text-[12px] transition-colors ${
+                      isSel
+                        ? 'border-[#f5b942] bg-[#2a2417]'
+                        : 'border-[#2f3447] bg-[#1f2330] hover:border-[#4b5370]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGame((prev) => ({ ...prev, selectedPieceId: pc.id }));
+                        setShowActivePiecesModal(false);
+                        scrollToQuadrant(pc.side);
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left font-extrabold text-white focus:outline-none"
+                    >
+                      {art ? (
+                        <img
+                          src={art}
+                          alt={displayName}
+                          className="h-11 w-auto shrink-0 object-contain drop-shadow-[0_3px_5px_rgba(0,0,0,0.85)]"
+                        />
+                      ) : (
+                        <span aria-hidden="true" className="text-[16px] leading-none">
+                          {meta.icon}
+                        </span>
+                      )}
+                      <span className="truncate">{displayName}</span>
+                      {pc.customName?.trim() && (
+                        <span className="rounded bg-black/35 px-1.5 py-0.5 text-[10px] font-bold text-[#fde047]">
+                          {meta.short}
+                        </span>
+                      )}
+                      <span className="text-[#98a0b8]">·</span>
+                      <span className="font-mono text-[#d3d9eb]">
+                        {pc.side} {pc.coord}
+                      </span>
+                    </button>
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      {(() => {
+                        const isGunUser = canRoleUseGun(pc.role);
+                        const myArmory = getSquadArmory(game, humanPlayer);
+                        if (!isGunUser || !myArmory.hasAnyWeapon) return null;
+                        return (
+                          <span
+                            className={`rounded-[5px] border px-1.5 py-0.5 font-mono text-[10px] font-black ${
+                              myArmory.hasAk47
+                                ? 'border-[#fb923c]/60 bg-[#3a1d10] text-[#fdba74]'
+                                : 'border-[#f5b942]/50 bg-[#2a2211] text-[#fde047]'
+                            }`}
+                          >
+                            {myArmory.hasAk47 ? '🔥 AK-47 (3x)' : '🔫 Squad Gun'}
+                            {myArmory.bullets > 0
+                              ? ` · ${myArmory.bullets} Bullet${myArmory.bullets === 1 ? '' : 's'}`
+                              : ''}
+                          </span>
+                        );
+                      })()}
+                      <span className="rounded-[5px] bg-[#2f354b] px-2 py-0.5 font-mono text-[10.5px] font-bold tabular-nums text-[#f3f5fa]">
+                        Shots: {pc.shots}/{GAME_CONFIG.MAX_SHOTS}
+                      </span>
+                      {jobsHere > 0 && (
+                        <span className="rounded-[5px] border border-[#f5b942]/45 bg-[#f5b942]/15 px-2 py-0.5 font-mono text-[10.5px] font-bold tabular-nums text-[#f5b942]">
+                          {pc.side} Jobs: {jobsHere}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowActivePiecesModal(false);
+                          setCharCustomizer({ mode: 'edit', piece: pc });
+                        }}
+                        title="Rename this character"
+                        className="rounded-[7px] border border-[#f5b942]/65 bg-[#2a2212] px-2.5 py-1 text-[10.5px] font-black text-[#fde047] hover:bg-[#3a2f18] active:scale-95"
+                      >
+                        ✏️ Name
+                      </button>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </ModalDialog>
       )}
 
       {showCheckMoneyModal && (
@@ -3489,7 +4928,7 @@ export default function App() {
         >
           <div className="my-3 space-y-2">
             {game.players.map((pl) => {
-              const isMe = !pl.isCpu;
+              const isMe = activeRoom ? pl.id === humanPlayer?.id : !pl.isCpu;
               const isCurrent = pl.id === (game.players[game.turnIndex]?.id ?? -1);
               return (
                 <div
@@ -3533,6 +4972,116 @@ export default function App() {
               );
             })}
           </div>
+        </ModalDialog>
+      )}
+
+      {showMyJobsModal && (
+        <ModalDialog
+          title="💼 My Active Jobs"
+          description="Your periodic jobs pay out at the start of your turn every 4 turns. Tap a side to jump there."
+          onClose={() => setShowMyJobsModal(false)}
+          actions={[
+            {
+              label: 'Close',
+              variant: 'primary',
+              onClick: () => setShowMyJobsModal(false),
+            },
+          ]}
+        >
+          {(() => {
+            const myJobs = humanPlayer ? getAllActiveJobsForPlayer(humanPlayer) : [];
+            const rivalJobs = game.players
+              .filter((p) => p.id !== humanPlayer?.id)
+              .flatMap((p) =>
+                getAllActiveJobsForPlayer(p).map((job) => ({ player: p, job })),
+              );
+
+            return (
+              <div className="my-3 max-h-[60vh] space-y-3 overflow-y-auto pr-0.5">
+                {myJobs.length === 0 ? (
+                  <div className="rounded-xl border border-[#2f3447] bg-[#1a1e2b] px-3.5 py-3 text-xs font-semibold text-[#98a0b8]">
+                    You have no active jobs yet. Land on job squares to earn upfront cash + recurring
+                    payouts every 4 turns!
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {myJobs.map((job) => {
+                      const isNeg = job.val < 0 || /fall in love|drug habit/i.test(job.label);
+                      const ownerPiece = game.pieces.find((pc) => pc.id === job.pieceId);
+                      const pieceName = ownerPiece
+                        ? getPieceDisplayName(ownerPiece, ROLE_META[ownerPiece.role].label)
+                        : null;
+                      return (
+                        <button
+                          key={job.id}
+                          type="button"
+                          onClick={() => {
+                            setShowMyJobsModal(false);
+                            scrollToQuadrant(job.side, 450);
+                          }}
+                          className={`flex w-full items-center justify-between gap-2.5 rounded-xl border px-3.5 py-2.5 text-left transition hover:brightness-110 ${
+                            isNeg
+                              ? 'border-[#e74c3c]/60 bg-[#2c1216]'
+                              : 'border-[#f5b942]/65 bg-[#251d0e]'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-black text-white">
+                              {job.label}
+                            </div>
+                            <div className="mt-0.5 text-[10.5px] font-bold text-[#cbd5e1]">
+                              {job.side} Side{pieceName ? ` · ${pieceName}` : ''} · Pays in{' '}
+                              <span className="text-[#fde047]">{job.counter}t</span>
+                            </div>
+                          </div>
+                          <div
+                            className={`shrink-0 font-mono text-sm font-black tabular-nums ${
+                              isNeg ? 'text-[#ff8a80]' : 'text-[#4ade80]'
+                            }`}
+                          >
+                            {isNeg ? '-' : '+'}${Math.abs(job.val).toLocaleString()}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {rivalJobs.length > 0 && (
+                  <div className="border-t border-[#2f3447] pt-2.5">
+                    <div className="mb-1.5 text-[10.5px] font-black uppercase tracking-wider text-[#98a0b8]">
+                      Other Players&apos; Active Jobs ({rivalJobs.length})
+                    </div>
+                    <div className="space-y-1.5">
+                      {rivalJobs.map(({ player: rp, job }) => {
+                        const isNeg = job.val < 0 || /fall in love|drug habit/i.test(job.label);
+                        return (
+                          <div
+                            key={`${rp.id}-${job.id}`}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-[#2f3447] bg-[#141824] px-3 py-1.5 text-[11px]"
+                          >
+                            <div className="min-w-0 truncate">
+                              <span style={{ color: rp.color }} className="font-black">
+                                {shortPlayerName(rp)}
+                              </span>{' '}
+                              <span className="text-[#d3d9eb]">· {job.side} · {job.label}</span>
+                            </div>
+                            <span
+                              className={`shrink-0 font-mono font-bold ${
+                                isNeg ? 'text-[#ff8a80]' : 'text-[#fde047]'
+                              }`}
+                            >
+                              {isNeg ? '-' : '+'}${Math.abs(job.val)} · {job.counter}t
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </ModalDialog>
       )}
 
@@ -3637,6 +5186,81 @@ export default function App() {
               onSwitchToWalk={() => {
                 setShowCarRideSideModal(false);
                 setRidingCarPieceId(null);
+                setShowPiecePicker(true);
+              }}
+            />
+          );
+        })()}
+
+      {showTaxiCharModal && isHumanTurn && humanPlayer && game.phase === 'NEED_DRAW' && (
+        <TaxiRideCharacterModal
+          game={game}
+          player={humanPlayer}
+          pieces={myPieces}
+          bookedPieceId={game.activeTaxiPieceId ?? null}
+          onPickCharacter={(piece) => {
+            if (gameRef.current.phase !== 'NEED_DRAW') return;
+            const alreadyPaid =
+              gameRef.current.activeTaxiPieceId !== null &&
+              gameRef.current.activeTaxiPieceId !== undefined;
+            const name = getPieceDisplayName(piece, ROLE_META[piece.role].label);
+            setShowTaxiCharModal(false);
+            setGame((prev) => {
+              if (prev.phase !== 'NEED_DRAW') return prev;
+              const next = cloneState(prev);
+              bookTaxiRideForPlayer(next, humanPlayer.id, piece.id);
+              return next;
+            });
+            triggerToast(
+              alreadyPaid
+                ? `${name} is now in the taxi — draw your card to ride!`
+                : `Paid $${GAME_CONFIG.TAXI_RIDE_COST}! ${name} is in the taxi — draw your card!`,
+              'success',
+            );
+            scrollToDrawCard(500);
+          }}
+          onCancelRide={() => {
+            setShowTaxiCharModal(false);
+            setGame((prev) => {
+              const next = cloneState(prev);
+              cancelTaxiRideForPlayer(next, humanPlayer.id);
+              return next;
+            });
+            triggerToast(`Stepped out of taxi ($${GAME_CONFIG.TAXI_RIDE_COST} refunded)`, 'info');
+          }}
+          onClose={() => setShowTaxiCharModal(false)}
+        />
+      )}
+
+      {showTaxiSideModal &&
+        isHumanTurn &&
+        game.phase === 'NEED_MOVE' &&
+        humanPlayer &&
+        game.drawnCard &&
+        game.activeTaxiPieceId !== null &&
+        game.activeTaxiPieceId !== undefined &&
+        (() => {
+          const rider = myPieces.find((pc) => pc.id === game.activeTaxiPieceId);
+          if (!rider) return null;
+          return (
+            <TaxiRideSideModal
+              game={game}
+              player={humanPlayer}
+              riderPiece={rider}
+              drawnCard={game.drawnCard}
+              onSelectSide={(destSide) => {
+                const card = game.drawnCard;
+                if (!card) return;
+                performTaxiRide(rider.id, destSide, card);
+              }}
+              onRefundAndWalk={() => {
+                setShowTaxiSideModal(false);
+                setGame((prev) => {
+                  const next = cloneState(prev);
+                  cancelTaxiRideForPlayer(next, humanPlayer.id);
+                  return next;
+                });
+                triggerToast(`Refunded $${GAME_CONFIG.TAXI_RIDE_COST} — pick a piece to walk`, 'info');
                 setShowPiecePicker(true);
               }}
             />

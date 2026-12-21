@@ -7,6 +7,7 @@ interface ModalDialogProps {
   children?: ReactNode;
   actions: ModalAction[];
   onClose?: () => void;
+  zIndexClass?: string;
 }
 
 const VARIANT_CLASSES: Record<NonNullable<ModalAction['variant']>, string> = {
@@ -16,13 +17,20 @@ const VARIANT_CLASSES: Record<NonNullable<ModalAction['variant']>, string> = {
   success: 'bg-emerald-500 text-slate-950 hover:bg-emerald-400',
 };
 
-export function ModalDialog({ title, description, children, actions, onClose }: ModalDialogProps) {
+export function ModalDialog({
+  title,
+  description,
+  children,
+  actions,
+  onClose,
+  zIndexClass = 'z-40',
+}: ModalDialogProps) {
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="game-modal-title"
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs`}
       onClick={(e) => {
         if (e.target === e.currentTarget && onClose) onClose();
       }}

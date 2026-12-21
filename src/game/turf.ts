@@ -1,11 +1,13 @@
 import type { Piece, Player, Side } from './types';
 
 export const TURF_TOLL_RATES: Record<Side, number> = {
-  North: 100, // Budget District
-  West: 150,  // Mid Stakes
-  South: 200, // Mid-High Stakes
-  East: 300,  // High-Roller
+  North: 300,
+  West: 300,
+  South: 300,
+  East: 300,
 };
+
+export const TURF_EARNINGS_CUT_RATE = 0.15;
 
 export const MIN_CREW_FOR_TURF_DOMINANCE = 3;
 
@@ -101,4 +103,27 @@ export function checkTurfTollEvent(
   }
 
   return null;
+}
+
+/**
+ * Computes the 15% cut owed to a rival turf owner whenever a player earns cash
+ * on that dominated side.
+ */
+export function computeTurfEarningsCut(
+  side: Side,
+  earnerId: number,
+  earnedAmount: number,
+  pieces: Piece[],
+  players: Player[],
+): { turfOwner: Player; cutAmount: number; crewCount: number } | null {
+  if (earnedAmount <= 0) return null;
+  const turf = checkTurfTollEvent(side, earnerId, pieces, players);
+  if (!turf) return null;
+  const cutAmount = Math.min(earnedAmount, Math.round(earnedAmount * TURF_EARNINGS_CUT_RATE));
+  if (cutAmount <= 0) return null;
+  return {
+    turfOwner: turf.turfOwner,
+    cutAmount,
+    crewCount: turf.crewCount,
+  };
 }

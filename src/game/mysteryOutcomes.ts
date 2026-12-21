@@ -1,7 +1,10 @@
+import { COORDS, SIDES } from './config';
 import { OUTCOMES } from './outcomes';
 import type { Coord, Outcome, OutcomeType, Role, Side } from './types';
 
 export const MYSTERY_DECK_COUNT = 10;
+
+const ALL_ROLES: Role[] = ['HIT', 'Hoe', 'BB', 'BG', 'Pimp', 'Kingpin'];
 
 export interface MysteryDeckEdition {
   id: number;
@@ -16,8 +19,8 @@ export const MYSTERY_DECK_EDITIONS: MysteryDeckEdition[] = [
   {
     id: 1,
     name: 'Classic Block',
-    tagline: 'Original board consequences mixed with three fresh street twists.',
-    seedTag: 'classic-block-v1',
+    tagline: 'Original board consequences locked with three unique street twists per spot.',
+    seedTag: 'classic-block-v2',
     keepsClassicOriginal: true,
   },
   {
@@ -31,56 +34,56 @@ export const MYSTERY_DECK_EDITIONS: MysteryDeckEdition[] = [
     id: 3,
     name: 'Vice Taskforce',
     tagline: 'Heavy heat, undercover stings, crooked precinct payoffs, and bailouts.',
-    seedTag: 'vice-taskforce-v3',
+    seedTag: 'vice-taskforce-v2',
     keepsClassicOriginal: false,
   },
   {
     id: 4,
     name: 'High-Roller Strip',
     tagline: 'VIP champagne sweeps, celebrity whales, and wild bottle tabs.',
-    seedTag: 'high-roller-strip-v4',
+    seedTag: 'high-roller-strip-v2',
     keepsClassicOriginal: false,
   },
   {
     id: 5,
     name: 'Boulevard Hustle',
     tagline: 'Backroom Cee-Lo, chrome rims, pawnshop flips, and street fades.',
-    seedTag: 'boulevard-hustle-v5',
+    seedTag: 'boulevard-hustle-v2',
     keepsClassicOriginal: false,
   },
   {
     id: 6,
     name: 'Penthouse Suite',
     tagline: 'Yacht weekends, silent partners, crooked judges, and fur sprees.',
-    seedTag: 'penthouse-suite-v6',
+    seedTag: 'penthouse-suite-v2',
     keepsClassicOriginal: false,
   },
   {
     id: 7,
     name: 'After-Hours Club',
     tagline: 'Pole nights, door security cuts, backstage tips, and bar blowouts.',
-    seedTag: 'after-hours-club-v7',
+    seedTag: 'after-hours-club-v2',
     keepsClassicOriginal: false,
   },
   {
     id: 8,
     name: 'Iron Block',
     tagline: 'Rival ambushes, shakedowns, brick escorts, and turf crossfire.',
-    seedTag: 'iron-block-v8',
+    seedTag: 'iron-block-v2',
     keepsClassicOriginal: false,
   },
   {
     id: 9,
     name: 'Neon Cashout',
     tagline: 'Fast paydays, new recruits, wiretaps, and luxury import deals.',
-    seedTag: 'neon-cashout-v9',
+    seedTag: 'neon-cashout-v2',
     keepsClassicOriginal: false,
   },
   {
     id: 10,
     name: 'Empire Finale',
     tagline: 'All-out legend edition packed with big scores and brutal twists.',
-    seedTag: 'empire-finale-v10',
+    seedTag: 'empire-finale-v2',
     keepsClassicOriginal: false,
   },
 ];
@@ -106,15 +109,6 @@ export function pickRandomMysteryDeckId(avoidId?: number): number {
   return candidates[Math.floor(Math.random() * candidates.length)] ?? 1;
 }
 
-interface TemplateOutcome {
-  label: string;
-  type: OutcomeType;
-  baseVal: number; // Positive for gains, negative for losses (before district scaling), or fixed ratio for tax
-  interval?: number;
-  polar: 'win' | 'loss' | 'neutral';
-  noScale?: boolean;
-}
-
 const DISTRICT_SCALE: Record<Side, number> = {
   North: 1,
   West: 1.5,
@@ -126,7 +120,7 @@ function roundCash(raw: number): number {
   const sign = raw < 0 ? -1 : 1;
   const abs = Math.abs(raw);
   if (abs === 0) return 0;
-  const step = abs >= 300 ? 25 : abs >= 100 ? 25 : 5;
+  const step = abs >= 100 ? 25 : 5;
   return sign * Math.max(step, Math.round(abs / step) * step);
 }
 
@@ -149,48 +143,30 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-function formatScaledLabel(template: string, scaledAbs: number): string {
-  return template.replace(/\$X/g, `$${scaledAbs.toLocaleString()}`);
+function shuffleInPlace<T>(arr: T[], rng: () => number): T[] {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
 }
 
-function instantiateTemplate(tpl: TemplateOutcome, side: Side): Outcome {
-  const scale = tpl.noScale ? 1 : DISTRICT_SCALE[side];
-  if (tpl.type === 'tax') {
-    return { label: tpl.label, type: 'tax', val: tpl.baseVal };
-  }
-  if (tpl.type === 'cash') {
-    const val = roundCash(tpl.baseVal * scale);
-    return {
-      label: formatScaledLabel(tpl.label, Math.abs(val)),
-      type: 'cash',
-      val,
-    };
-  }
-  if (tpl.type === 'job') {
-    const val = roundCash(tpl.baseVal * scale);
-    return {
-      label: formatScaledLabel(tpl.label, Math.abs(val)),
-      type: 'job',
-      val,
-      interval: tpl.interval ?? 4,
-    };
-  }
-  if (tpl.type === 'buy_car') {
-    const val = roundCash(
-      tpl.baseVal * (side === 'North' ? 1 : side === 'West' ? 1.3 : side === 'South' ? 1.5 : 2.1),
-    );
-    return {
-      label: formatScaledLabel(tpl.label, Math.abs(val)),
-      type: 'buy_car',
-      val,
-    };
-  }
-  return {
-    label: tpl.label,
-    type: tpl.type,
-    val: tpl.baseVal,
-    ...(tpl.interval ? { interval: tpl.interval } : {}),
-  };
+/**
+ * Normalized stem used to detect both exact duplicates and
+ * same-scenario-different-dollar duplicates across an entire deck.
+ */
+function normalizeOutcomeStem(label: string): string {
+  return label
+    .toLowerCase()
+    .replace(/\$[\d,]+/g, '')
+    .replace(/e\/\d+\s*turns?/g, '')
+    .replace(/\b\d+%\b/g, '')
+    .replace(/\blose\s+1\s+turn\b|\blose\s+turn\b/g, '')
+    .replace(/\blose\s+1\/2\s*\$*/g, '')
+    .replace(/\blose\s+all\s*\$*/g, '')
+    .replace(/\b(loss|win)\b/g, '')
+    .replace(/[^a-z]+/g, ' ')
+    .trim();
 }
 
 export function classifyOutcomePolarity(outcome: Outcome): 'win' | 'loss' | 'neutral' {
@@ -223,306 +199,852 @@ export function classifyOutcomePolarity(outcome: Outcome): 'win' | 'loss' | 'neu
 }
 
 /**
- * Expanded role-specific street scenario pools.
- * Base values reflect North-side stakes and scale cleanly by district (West 1.5x, South 2x, East 3.5x).
- * Rich variety ensures all 10 Mystery Deck Editions deal distinct, fresh combinations across the whole board.
+ * Completely disjoint venue & landmark pools for each side.
+ * Zero overlap between North, West, South, and East so characters on
+ * different sides of the board never see the same street, club, or business.
  */
-const ROLE_POOLS: Record<
+const SIDE_VENUES: Record<Side, string[]> = {
+  North: [
+    'Uptown', 'Old Town', 'Elm St', 'Canal', 'Depot', 'Railside', 'Brickyard', 'Midtown',
+    'Gaslight', 'Market St', 'Overpass', 'Main St', 'Station Row', 'Northgate', 'Millhouse', 'Cobblestone',
+    'Parkview', 'Ironbridge', 'Clocktower', 'Harborview', 'Ferry Dock', 'Foundry', 'Boiler Room', 'Maple Ave',
+    'Bellview', 'Lantern St', 'Stonebridge', 'Quarry Rd', 'Warehouse 4', 'Coal Yard', 'Elmwood', 'Union Sq',
+  ],
+  West: [
+    'Sunset', 'Palms', 'Marina', 'Canyon', 'Bayview', 'Boardwalk', 'Cedar', 'Pacific',
+    'Promenade', 'Terrace', 'Westgate', 'Vine St', 'Mesa', 'Arcade', 'Plaza', 'Lagoon',
+    'Driftwood', 'Palm Grove', 'Coastline', 'Hillcrest', 'Fairway', 'Solstice', 'Bayside', 'Malibu Row',
+    'Sunnyside', 'Catalina', 'Vista Point', 'Harbor West', 'Pier West', 'Coral Ave', 'Zephyr', 'Westwind',
+  ],
+  South: [
+    'Southside', 'Crossroads', 'Velvet Row', 'Cypress', 'Peachtree', 'Magnolia', 'Riverside', 'Junction',
+    'Bayou', 'Redlight', 'Sugarhill', 'Grove', 'Alamo', 'Broad St', 'Mirage', 'Neon Mile',
+    'Delta Ave', 'Cottonwood', 'Savannah', 'Dixie Sq', 'Pecan St', 'Veranda', 'Laneway', 'Redwood',
+    'Bourbon St', 'Honeysuckle', 'Pinecrest', 'Creekside', 'Sycamore', 'Laredo', 'Memphis Sq', 'Palmetto',
+  ],
+  East: [
+    'Eastside', 'Gold Coast', 'Penthouse', 'Skyline', 'Dockside', 'Diamond Row', 'Harbor East', 'Empire',
+    'Regency', 'Crown Ave', 'Sterling', 'Monarch', 'Pier 9', 'Velvet Tower', 'Exchange', 'Upper Deck',
+    'Beacon Hill', 'Wall St Row', 'Sovereign', 'Astoria', 'Madison Row', 'Marble Hall', 'Imperial', 'Gilded Row',
+    'Tribeca', 'Capitol Sq', 'Biltmore', 'Savoy', 'Mayfair', 'Onyx Tower', 'Crestline', 'Grand Pier',
+  ],
+};
+
+/**
+ * Extra disjoint timing/style tags per deck edition so decks 1–10 feel distinct
+ * and never collide across slots even on dense squares.
+ */
+const DECK_FLAVORS: Record<number, string[]> = {
+  1: ['Block', 'Corner', 'Classic', 'Original', 'Local', 'Evening'],
+  2: ['Midnight', 'Velvet', 'Late-Night', 'Moonlit', 'Afterdark', 'Candlelit'],
+  3: ['Precinct', 'Undercover', 'Subpoena', 'Back-Alley', 'Warrant', 'Siren'],
+  4: ['VIP', 'High-Roller', 'Champagne', 'Bottle', 'Jackpot', 'Velvet-Rope'],
+  5: ['Chrome', 'Dice', 'Pawn', 'Boulevard', 'Hustle', 'Side-Lot'],
+  6: ['Suite', 'Yacht', 'Gala', 'Private', 'Executive', 'Charter'],
+  7: ['Backstage', 'After-Hours', 'Stage', 'Greenroom', 'Spotlight', 'Encore'],
+  8: ['Iron', 'Armored', 'Turf', 'Crossfire', 'Lockdown', 'Enforcer'],
+  9: ['Neon', 'Wire', 'Express', 'Flash', 'Quick-Drop', 'Cashout'],
+  10: ['Syndicate', 'Legend', 'Apex', 'Finale', 'Dynasty', 'Crown'],
+};
+
+interface ActionDef {
+  text: string;
+  baseVal: number;
+  interval?: number;
+}
+
+/**
+ * Disjoint action pools per role.
+ * Every role has its own unique vocabulary for wins, jobs, losses, bad jobs, and special plays.
+ */
+const ROLE_DATA: Record<
   Role,
-  { wins: TemplateOutcome[]; losses: TemplateOutcome[]; utilities: TemplateOutcome[] }
+  {
+    wins: ActionDef[];
+    losses: ActionDef[];
+    jobsBySide: Record<Side, ActionDef[]>;
+    badJobs: ActionDef[];
+    getShots: string[];
+    robAlls: string[];
+    robHalfs: string[];
+    loseTurns: string[];
+    nothings: string[];
+    paydays?: string[];
+    freeHits?: string[];
+    persuadeHoes?: string[];
+    posBgs?: string[];
+    shootOutsiders?: string[];
+    robOutsiders?: string[];
+    kidnapOutsiders?: string[];
+    taxes?: Array<{ text: string; rate: number }>;
+  }
 > = {
   HIT: {
     wins: [
-      { label: 'Late-night trick $X', type: 'cash', baseVal: 60, polar: 'win' },
-      { label: 'Amateur pole night $X', type: 'cash', baseVal: 75, polar: 'win' },
-      { label: 'Lifted trick Rolex $X', type: 'cash', baseVal: 95, polar: 'win' },
-      { label: 'VIP tip at club $X', type: 'cash', baseVal: 85, polar: 'win' },
-      { label: 'Motel double date $X', type: 'cash', baseVal: 110, polar: 'win' },
-      { label: 'Truck stop quick hustle $X', type: 'cash', baseVal: 55, polar: 'win' },
-      { label: 'Night shift strip gig $X e/4 turns', type: 'job', baseVal: 50, interval: 4, polar: 'win' },
-      { label: 'Bachelorette party tip $X', type: 'cash', baseVal: 70, polar: 'win' },
-      { label: 'Convention lobby wink $X', type: 'cash', baseVal: 90, polar: 'win' },
-      { label: 'Casino bar sugar tip $X', type: 'cash', baseVal: 105, polar: 'win' },
-      { label: 'Backstage music video cameo $X', type: 'cash', baseVal: 115, polar: 'win' },
-      { label: 'Bottle girl fill-in shift $X e/4 turns', type: 'job', baseVal: 45, interval: 4, polar: 'win' },
-      { label: 'Drunk golfer wallet scoop $X', type: 'cash', baseVal: 80, polar: 'win' },
-      { label: 'Corner motel sweet talk $X', type: 'cash', baseVal: 65, polar: 'win' },
-      { label: 'Weekend car show hostess $X', type: 'cash', baseVal: 100, polar: 'win' },
-      { label: 'Airport lounge businessman $X', type: 'cash', baseVal: 120, polar: 'win' },
-      { label: 'After-hours diner hustle $X', type: 'cash', baseVal: 50, polar: 'win' },
-      { label: 'Sold trick his own bracelet $X', type: 'cash', baseVal: 75, polar: 'win' },
+      { text: 'late-night trick', baseVal: 60 },
+      { text: 'amateur pole tip', baseVal: 75 },
+      { text: 'lifted Rolex cashout', baseVal: 95 },
+      { text: 'motel double date', baseVal: 110 },
+      { text: 'truck stop hustle', baseVal: 55 },
+      { text: 'bachelorette tip jar', baseVal: 70 },
+      { text: 'convention lobby wink', baseVal: 90 },
+      { text: 'golf caddy wallet scoop', baseVal: 80 },
+      { text: 'diner booth sweet talk', baseVal: 50 },
+      { text: 'airport bar sugar tip', baseVal: 120 },
+      { text: 'car show hostess fee', baseVal: 100 },
+      { text: 'video extra cameo', baseVal: 115 },
+      { text: 'sold trick his bracelet', baseVal: 75 },
+      { text: 'bowling alley flirt tip', baseVal: 65 },
+      { text: 'night bus commuter trick', baseVal: 55 },
+      { text: 'arcade date windfall', baseVal: 85 },
+      { text: 'karaoke room tip roll', baseVal: 90 },
+      { text: 'late diner quickie', baseVal: 60 },
+      { text: 'rooftop mixer wink', baseVal: 105 },
+      { text: 'weekend motel tip', baseVal: 95 },
+      { text: 'valet pickup bonus', baseVal: 70 },
+      { text: 'sports bar regular tip', baseVal: 80 },
+      { text: 'poolside chat payout', baseVal: 100 },
+      { text: 'thrift flip resale', baseVal: 65 },
     ],
     losses: [
-      { label: 'Stiffed by trick $X loss', type: 'cash', baseVal: -55, polar: 'loss' },
-      { label: 'Undercover Vice sting $X loss', type: 'cash', baseVal: -95, polar: 'loss' },
-      { label: 'Broke heels & weave $X loss', type: 'cash', baseVal: -45, polar: 'loss' },
-      { label: 'Rival crew jumped her — lose 1/2 $$$', type: 'rob_half', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'Fall in love $X e/4 turns loss', type: 'job', baseVal: -30, interval: 4, polar: 'loss' },
-      { label: 'Caught in crossfire — Get shot', type: 'get_shot', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'Snitched on at motel $X loss', type: 'cash', baseVal: -75, polar: 'loss' },
-      { label: 'Rookie bar tab blowout $X loss', type: 'cash', baseVal: -65, polar: 'loss' },
-      { label: 'County lockup — Lose 1 turn', type: 'lose_turn', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'Pickpocketed on corner — lose all $$$', type: 'rob_all', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'Lost purse in Uber $X loss', type: 'cash', baseVal: -60, polar: 'loss' },
-      { label: 'Caught shoplifting mall wig $X loss', type: 'cash', baseVal: -50, polar: 'loss' },
-      { label: 'Fake hundred dollar bill $X loss', type: 'cash', baseVal: -80, polar: 'loss' },
-      { label: 'Pepper-sprayed by ex-wife $X loss', type: 'cash', baseVal: -70, polar: 'loss' },
-      { label: 'Clinic penicillin shot $X loss', type: 'cash', baseVal: -85, polar: 'loss' },
-      { label: 'Bouncer fined her bag $X loss', type: 'cash', baseVal: -40, polar: 'loss' },
+      { text: 'stiffed by cheap trick', baseVal: -55 },
+      { text: 'vice decoy sting fine', baseVal: -95 },
+      { text: 'snapped heels & weave', baseVal: -45 },
+      { text: 'snitched at motel desk', baseVal: -75 },
+      { text: 'rookie bar tab blowout', baseVal: -65 },
+      { text: 'lost purse in rideshare', baseVal: -60 },
+      { text: 'mall wig shoplift ticket', baseVal: -50 },
+      { text: 'bogus hundred bill', baseVal: -80 },
+      { text: 'pepper-sprayed by ex', baseVal: -70 },
+      { text: 'clinic penicillin bill', baseVal: -85 },
+      { text: 'doorman bag penalty', baseVal: -40 },
+      { text: 'bounced Uber charge', baseVal: -50 },
+      { text: 'spilled drink dress bill', baseVal: -65 },
+      { text: 'curfew ticket citation', baseVal: -55 },
+      { text: 'broken phone screen', baseVal: -75 },
+      { text: 'towed hatchback fee', baseVal: -90 },
+      { text: 'bad dye job redo', baseVal: -45 },
+      { text: 'missed deposit forfeit', baseVal: -60 },
+      { text: 'fake coach bag scam', baseVal: -70 },
+      { text: 'meter maid boot fee', baseVal: -55 },
     ],
-    utilities: [
-      { label: 'Corner bodega hustle $X', type: 'cash', baseVal: 70, polar: 'win' },
-      { label: 'Slow rainy night — nothing', type: 'nothing', baseVal: 0, polar: 'neutral', noScale: true },
-      { label: 'Cops cruising block — laid low', type: 'nothing', baseVal: 0, polar: 'neutral', noScale: true },
+    jobsBySide: {
+      North: [
+        { text: 'diner night waitress shift', baseVal: 45, interval: 4 },
+        { text: 'coat check tip shift', baseVal: 50, interval: 4 },
+        { text: 'laundry folding side gig', baseVal: 40, interval: 4 },
+        { text: 'morning bakery counter', baseVal: 45, interval: 4 },
+      ],
+      West: [
+        { text: 'boardwalk flyer gig', baseVal: 50, interval: 4 },
+        { text: 'coffee kiosk shift', baseVal: 55, interval: 4 },
+        { text: 'beachfront towel desk', baseVal: 45, interval: 4 },
+        { text: 'promo wristband shift', baseVal: 50, interval: 4 },
+      ],
+      South: [
+        { text: 'honky-tonk tray shift', baseVal: 50, interval: 4 },
+        { text: 'pool hall rack girl gig', baseVal: 55, interval: 4 },
+        { text: 'roadhouse barback run', baseVal: 45, interval: 4 },
+        { text: 'fish fry register shift', baseVal: 50, interval: 4 },
+      ],
+      East: [
+        { text: 'champagne cart runner', baseVal: 55, interval: 4 },
+        { text: 'valet booth greeter', baseVal: 60, interval: 4 },
+        { text: 'cloakroom hostess shift', baseVal: 50, interval: 4 },
+        { text: 'hotel lobby escort desk', baseVal: 65, interval: 4 },
+      ],
+    },
+    badJobs: [
+      { text: 'Fall in love rookie tab', baseVal: -30, interval: 4 },
+      { text: 'Fall in love motel lease', baseVal: -35, interval: 4 },
+      { text: 'Fall in love phone bill', baseVal: -25, interval: 4 },
+      { text: 'Drug habit late night', baseVal: -35, interval: 4 },
+    ],
+    getShots: [
+      'caught in alley crossfire',
+      'stray shot outside motel',
+      'corner turf drive-by',
+      'wrong-place ambush fire',
+    ],
+    robAlls: [
+      'corner pickpocket cleanout',
+      'motel bag snatch wipeout',
+      'back-alley mugging sweep',
+    ],
+    robHalfs: [
+      'rival rookie jump half-cut',
+      'bus stop purse snatch',
+      'alleyway crew ambush',
+    ],
+    loseTurns: [
+      'county holding overnight',
+      'clinic recovery rest',
+      'missed bus stranded',
+    ],
+    nothings: [
+      'slow rainy corner — nothing',
+      'patrol cruiser passed — laid low',
+      'empty motel lot — quiet',
     ],
   },
   Hoe: {
     wins: [
-      { label: 'High-roller hotel trick $X', type: 'cash', baseVal: 140, polar: 'win' },
-      { label: 'Private champagne room $X', type: 'cash', baseVal: 165, polar: 'win' },
-      { label: 'Financed trick’s wallet $X', type: 'cash', baseVal: 185, polar: 'win' },
-      { label: 'Bachelor party sweep $X', type: 'cash', baseVal: 210, polar: 'win' },
-      { label: 'Recruit street rookie — Free H.I.T.', type: 'free_hit', baseVal: 0, polar: 'win', noScale: true },
-      { label: 'VIP lounge dancer cut $X e/4 turns', type: 'job', baseVal: 75, interval: 4, polar: 'win' },
-      { label: 'Out-of-town baller $X', type: 'cash', baseVal: 150, polar: 'win' },
-      { label: 'After-hours escort run $X', type: 'cash', baseVal: 125, polar: 'win' },
-      { label: 'Penthouse Jacuzzi booking $X', type: 'cash', baseVal: 195, polar: 'win' },
-      { label: 'Swiped lawyer’s gold clip $X', type: 'cash', baseVal: 175, polar: 'win' },
-      { label: 'Weekend Vegas flight tip $X', type: 'cash', baseVal: 220, polar: 'win' },
-      { label: 'Regular client birthday envelope $X', type: 'cash', baseVal: 155, polar: 'win' },
-      { label: 'Midnight limousine date $X', type: 'cash', baseVal: 160, polar: 'win' },
-      { label: 'Private card-game hostess $X e/4 turns', type: 'job', baseVal: 80, interval: 4, polar: 'win' },
-      { label: 'Boutique resale hustle $X', type: 'cash', baseVal: 130, polar: 'win' },
-      { label: 'Athlete hotel room tip $X', type: 'cash', baseVal: 205, polar: 'win' },
-      { label: 'Pawned sneaky link’s chain $X', type: 'cash', baseVal: 170, polar: 'win' },
-      { label: 'Upscale steakhouse escort $X', type: 'cash', baseVal: 145, polar: 'win' },
+      { text: 'hotel high-roller date', baseVal: 140 },
+      { text: 'champagne booth booking', baseVal: 165 },
+      { text: 'financed trick wallet', baseVal: 185 },
+      { text: 'bachelor suite sweep', baseVal: 210 },
+      { text: 'out-of-town baller tip', baseVal: 150 },
+      { text: 'after-hours escort run', baseVal: 125 },
+      { text: 'jacuzzi suite booking', baseVal: 195 },
+      { text: 'swiped lawyer gold clip', baseVal: 175 },
+      { text: 'weekend flight envelope', baseVal: 220 },
+      { text: 'birthday client envelope', baseVal: 155 },
+      { text: 'limousine cruise date', baseVal: 160 },
+      { text: 'boutique resale score', baseVal: 130 },
+      { text: 'athlete suite tip', baseVal: 205 },
+      { text: 'pawned sneaky link chain', baseVal: 170 },
+      { text: 'steakhouse escort fee', baseVal: 145 },
+      { text: 'golf resort weekend tip', baseVal: 190 },
+      { text: 'executive mixer date', baseVal: 165 },
+      { text: 'velvet booth repeat tip', baseVal: 180 },
+      { text: 'cabaret backstage tip', baseVal: 150 },
+      { text: 'hotel bar whale scoop', baseVal: 200 },
+      { text: 'private spa escort', baseVal: 175 },
+      { text: 'wedding guest bonus', baseVal: 140 },
+      { text: 'suite champagne tip', baseVal: 185 },
+      { text: 'red-eye layover date', baseVal: 160 },
     ],
     losses: [
-      { label: 'Vice decoy bust $X loss', type: 'cash', baseVal: -140, polar: 'loss' },
-      { label: 'Rival hoe hair-pull fade $X loss', type: 'cash', baseVal: -90, polar: 'loss' },
-      { label: 'Boutique & lashes spree $X loss', type: 'cash', baseVal: -115, polar: 'loss' },
-      { label: 'Robbed in penthouse — lose 1/2 $$$', type: 'rob_half', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'Nose candy binge $X loss', type: 'cash', baseVal: -105, polar: 'loss' },
-      { label: 'Detained overnight — Lose 1 turn', type: 'lose_turn', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'Parking lot drive-by — Get shot', type: 'get_shot', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'Bailed out crooked client $X loss', type: 'cash', baseVal: -125, polar: 'loss' },
-      { label: 'Luxury spa & nails blowout $X loss', type: 'cash', baseVal: -95, polar: 'loss' },
-      { label: 'Hotel carpet & mirror damage $X loss', type: 'cash', baseVal: -110, polar: 'loss' },
-      { label: 'Snatched bag at gas station $X loss', type: 'cash', baseVal: -130, polar: 'loss' },
-      { label: 'Informant tip-off payoff $X loss', type: 'cash', baseVal: -155, polar: 'loss' },
-      { label: 'Drunk roulette spin $X loss', type: 'cash', baseVal: -120, polar: 'loss' },
-      { label: 'Lost diamond earring in drain $X loss', type: 'cash', baseVal: -85, polar: 'loss' },
-      { label: 'Drug habit $X e/4 turns loss', type: 'job', baseVal: -40, interval: 4, polar: 'loss' },
+      { text: 'vice decoy bust fine', baseVal: -140 },
+      { text: 'rival hoe brawl bill', baseVal: -90 },
+      { text: 'lashes & boutique spree', baseVal: -115 },
+      { text: 'late powder party bill', baseVal: -105 },
+      { text: 'bailed crooked client', baseVal: -125 },
+      { text: 'luxury spa & nails bill', baseVal: -95 },
+      { text: 'hotel mirror damage fee', baseVal: -110 },
+      { text: 'gas station bag snatch', baseVal: -130 },
+      { text: 'informant hush payoff', baseVal: -155 },
+      { text: 'tipsy roulette spin loss', baseVal: -120 },
+      { text: 'dropped diamond stud', baseVal: -85 },
+      { text: 'room service chargeback', baseVal: -100 },
+      { text: 'salon lace-front redo', baseVal: -115 },
+      { text: 'missed flight rebook', baseVal: -135 },
+      { text: 'counterfeit designer purse', baseVal: -90 },
+      { text: 'valet fender ding bill', baseVal: -110 },
+      { text: 'club coat theft loss', baseVal: -95 },
+      { text: 'hotel late checkout fee', baseVal: -80 },
+      { text: 'cancelled retainer penalty', baseVal: -125 },
+      { text: 'late night valet detour tab', baseVal: -85 },
     ],
-    utilities: [
-      { label: 'Boulevard hustle $X', type: 'cash', baseVal: 150, polar: 'win' },
-      { label: 'Quiet block tonight — nothing', type: 'nothing', baseVal: 0, polar: 'neutral', noScale: true },
-      { label: 'Rain cleared the strip — nothing', type: 'nothing', baseVal: 0, polar: 'neutral', noScale: true },
+    jobsBySide: {
+      North: [
+        { text: 'cabaret pole residency', baseVal: 70, interval: 4 },
+        { text: 'motel front referral cut', baseVal: 75, interval: 4 },
+        { text: 'late lounge dancer retainer', baseVal: 65, interval: 4 },
+        { text: 'billiard hall hostess cut', baseVal: 70, interval: 4 },
+      ],
+      West: [
+        { text: 'marina charter hostess', baseVal: 80, interval: 4 },
+        { text: 'surf club VIP server', baseVal: 75, interval: 4 },
+        { text: 'rooftop deck dancer cut', baseVal: 85, interval: 4 },
+        { text: 'coastal lounge booking', baseVal: 70, interval: 4 },
+      ],
+      South: [
+        { text: 'parlor house hostess cut', baseVal: 80, interval: 4 },
+        { text: 'jazz supper club dancer', baseVal: 75, interval: 4 },
+        { text: 'riverboat card-room gig', baseVal: 85, interval: 4 },
+        { text: 'velvet booth concierge', baseVal: 90, interval: 4 },
+      ],
+      East: [
+        { text: 'penthouse salon residency', baseVal: 95, interval: 4 },
+        { text: 'private gallery hostess', baseVal: 90, interval: 4 },
+        { text: 'skyline cigar girl cut', baseVal: 100, interval: 4 },
+        { text: 'yacht dock greeter gig', baseVal: 85, interval: 4 },
+      ],
+    },
+    badJobs: [
+      { text: 'Drug habit late binge', baseVal: -40, interval: 4 },
+      { text: 'Drug habit VIP tab', baseVal: -45, interval: 4 },
+      { text: 'Fall in love club lease', baseVal: -40, interval: 4 },
+      { text: 'Drug habit motel run', baseVal: -50, interval: 4 },
+    ],
+    getShots: [
+      'parking lot drive-by hit',
+      'motel stairwell crossfire',
+      'jealous date gunfire',
+      'club exit ambush shot',
+    ],
+    robAlls: [
+      'hotel safe empty sweep',
+      'alley drop robbery cleanout',
+      'rival crew room raid',
+    ],
+    robHalfs: [
+      'penthouse robe & dash',
+      'hallway purse hold-up',
+      'backroom dice ambush',
+    ],
+    loseTurns: [
+      'detained overnight cell',
+      'flu bed rest night',
+      'delayed flight layover',
+    ],
+    nothings: [
+      'quiet strip tonight — nothing',
+      'rain cleared the block — nothing',
+      'slow Sunday lobby — nothing',
+    ],
+    freeHits: [
+      'mentor street rookie',
+      'spot sharp new recruit',
+      'bring cousin onto block',
     ],
   },
   BB: {
     wins: [
-      { label: 'Whale suite takeover $X', type: 'cash', baseVal: 225, polar: 'win' },
-      { label: 'Bottle-service VIP cut $X', type: 'cash', baseVal: 190, polar: 'win' },
-      { label: 'Skim baller’s Amex tab $X', type: 'cash', baseVal: 250, polar: 'win' },
-      { label: 'Manage stable hustle $X e/4 turns', type: 'job', baseVal: 100, interval: 4, polar: 'win' },
-      { label: 'Celebrity penthouse booking $X', type: 'cash', baseVal: 275, polar: 'win' },
-      { label: 'Collect crew street tax $X', type: 'cash', baseVal: 175, polar: 'win' },
-      { label: 'Train new recruit — Free H.I.T.', type: 'free_hit', baseVal: 0, polar: 'win', noScale: true },
-      { label: 'Luxury yacht weekend $X', type: 'cash', baseVal: 300, polar: 'win' },
-      { label: 'Private casino host gig $X e/4 turns', type: 'job', baseVal: 125, interval: 4, polar: 'win' },
-      { label: 'High-limit poker hostess $X', type: 'cash', baseVal: 240, polar: 'win' },
-      { label: 'Black-card shopping kickback $X', type: 'cash', baseVal: 215, polar: 'win' },
-      { label: 'Record label after-party sweep $X', type: 'cash', baseVal: 260, polar: 'win' },
-      { label: 'Private jet weekend retainer $X', type: 'cash', baseVal: 310, polar: 'win' },
-      { label: 'Executive escort dispatch $X e/4 turns', type: 'job', baseVal: 115, interval: 4, polar: 'win' },
-      { label: 'Box seat suite takeover $X', type: 'cash', baseVal: 235, polar: 'win' },
-      { label: 'Flawless wire-transfer drop $X', type: 'cash', baseVal: 200, polar: 'win' },
-      { label: 'Sold fake bottle to whale $X', type: 'cash', baseVal: 185, polar: 'win' },
-      { label: 'Diamond salon hush tip $X', type: 'cash', baseVal: 220, polar: 'win' },
+      { text: 'whale suite takeover', baseVal: 225 },
+      { text: 'bottle-service VIP cut', baseVal: 190 },
+      { text: 'skimmed Amex bar tab', baseVal: 250 },
+      { text: 'celebrity suite booking', baseVal: 275 },
+      { text: 'crew corner tax sweep', baseVal: 175 },
+      { text: 'luxury yacht weekend', baseVal: 300 },
+      { text: 'high-limit poker hostess', baseVal: 240 },
+      { text: 'black-card kickback', baseVal: 215 },
+      { text: 'label after-party sweep', baseVal: 260 },
+      { text: 'private jet retainer', baseVal: 310 },
+      { text: 'box seat suite takeover', baseVal: 235 },
+      { text: 'clean wire-drop fee', baseVal: 200 },
+      { text: 'fake magnum bottle flip', baseVal: 185 },
+      { text: 'diamond salon hush tip', baseVal: 220 },
+      { text: 'auction gala whale fee', baseVal: 265 },
+      { text: 'skybox weekend envelope', baseVal: 290 },
+      { text: 'estate pool party cut', baseVal: 245 },
+      { text: 'casino host comp cashout', baseVal: 230 },
+      { text: 'vip concierge override', baseVal: 205 },
+      { text: 'penthouse keycard bonus', baseVal: 255 },
+      { text: 'boutique buyer commission', baseVal: 195 },
+      { text: 'chauffeur referral cut', baseVal: 180 },
+      { text: 'executive gala closer', baseVal: 280 },
+      { text: 'midnight suite closer', baseVal: 270 },
     ],
     losses: [
-      { label: 'Jealous ex ambush — Get shot', type: 'get_shot', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'Designer fur & Birkin $X loss', type: 'cash', baseVal: -180, polar: 'loss' },
-      { label: 'High-stakes sting bail $X loss', type: 'cash', baseVal: -220, polar: 'loss' },
-      { label: 'Crooked detective payoff $X loss', type: 'cash', baseVal: -150, polar: 'loss' },
-      { label: 'VIP club bottle tab $X loss', type: 'cash', baseVal: -160, polar: 'loss' },
-      { label: 'Penthouse valet crash $X loss', type: 'cash', baseVal: -145, polar: 'loss' },
-      { label: 'Private suite cleanup fine $X loss', type: 'cash', baseVal: -170, polar: 'loss' },
-      { label: 'Sidelined by subpoena — Lose 1 turn', type: 'lose_turn', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'Coked-out rival sabotage $X loss', type: 'cash', baseVal: -195, polar: 'loss' },
-      { label: 'First-class luggage stolen $X loss', type: 'cash', baseVal: -165, polar: 'loss' },
+      { text: 'designer fur & Birkin bill', baseVal: -180 },
+      { text: 'high-stakes sting bail', baseVal: -220 },
+      { text: 'crooked detective payoff', baseVal: -150 },
+      { text: 'VIP bottle service tab', baseVal: -160 },
+      { text: 'penthouse valet crash', baseVal: -145 },
+      { text: 'suite cleanup penalty', baseVal: -170 },
+      { text: 'rival sabotage fine', baseVal: -195 },
+      { text: 'first-class bag stolen', baseVal: -165 },
+      { text: 'designer heel blowout', baseVal: -140 },
+      { text: 'spa suite overcharge', baseVal: -155 },
+      { text: 'charter cancellation fee', baseVal: -185 },
+      { text: 'damaged couture dress', baseVal: -175 },
+      { text: 'missed wire bank fee', baseVal: -160 },
+      { text: 'bounced client check', baseVal: -190 },
+      { text: 'jewelry appraisal scam', baseVal: -170 },
+      { text: 'private security overage', baseVal: -145 },
     ],
-    utilities: [
-      { label: 'Executive lounge hustle $X', type: 'cash', baseVal: 220, polar: 'win' },
+    jobsBySide: {
+      North: [
+        { text: 'uptown talent desk cut', baseVal: 100, interval: 4 },
+        { text: 'loft lounge booking cut', baseVal: 110, interval: 4 },
+        { text: 'stable roster fee', baseVal: 95, interval: 4 },
+        { text: 'north boutique ledger', baseVal: 105, interval: 4 },
+      ],
+      West: [
+        { text: 'coastal agency dispatch', baseVal: 115, interval: 4 },
+        { text: 'sunset villa booking fee', baseVal: 120, interval: 4 },
+        { text: 'marina hostess syndicate', baseVal: 110, interval: 4 },
+        { text: 'palm terrace host desk', baseVal: 125, interval: 4 },
+      ],
+      South: [
+        { text: 'magnolia escort ledger', baseVal: 120, interval: 4 },
+        { text: 'parlor roster commission', baseVal: 125, interval: 4 },
+        { text: 'riverfront suite office', baseVal: 115, interval: 4 },
+        { text: 'velvet lounge booking co', baseVal: 130, interval: 4 },
+      ],
+      East: [
+        { text: 'gilded concierge agency', baseVal: 140, interval: 4 },
+        { text: 'empire executive roster', baseVal: 150, interval: 4 },
+        { text: 'penthouse dispatch desk', baseVal: 135, interval: 4 },
+        { text: 'diamond gala retainer', baseVal: 145, interval: 4 },
+      ],
+    },
+    badJobs: [
+      { text: 'Fall in love penthouse tab', baseVal: -75, interval: 4 },
+      { text: 'Drug habit couture run', baseVal: -80, interval: 4 },
+      { text: 'Fall in love yacht lease', baseVal: -70, interval: 4 },
+    ],
+    getShots: [
+      'jealous ex lobby ambush',
+      'balcony sniper scare',
+      'rival limousine crossfire',
+      'gala valet shooting',
+    ],
+    robAlls: [
+      'safe deposit heist wipe',
+      'suite vault cleanout',
+    ],
+    robHalfs: [
+      'blackmail photo payout',
+      'courier bag intercept',
+    ],
+    loseTurns: [
+      'subpoena hearing delay',
+      'customs hold overnight',
+      'hospital rest order',
+    ],
+    nothings: [
+      'quiet executive suite — nothing',
+      'slow gala evening — nothing',
+    ],
+    freeHits: [
+      'train rising star rookie',
+      'recruit VIP lounge newbie',
+      'scout fresh block talent',
     ],
   },
   BG: {
     wins: [
-      { label: 'VIP club door security $X', type: 'cash', baseVal: 140, polar: 'win' },
-      { label: 'Collect overdue vigorish $X', type: 'cash', baseVal: 185, polar: 'win' },
-      { label: 'Armored brick escort $X', type: 'cash', baseVal: 215, polar: 'win' },
-      { label: 'Shake down rival dealer $X', type: 'cash', baseVal: 165, polar: 'win' },
-      { label: 'Shoot outsider', type: 'shoot_outsider', baseVal: 0, polar: 'win', noScale: true },
-      { label: 'Rob outsider $500', type: 'rob_outsider_half', baseVal: 0, polar: 'win', noScale: true },
-      { label: 'Kidnap outsider', type: 'kidnap_outsider', baseVal: 0, polar: 'win', noScale: true },
-      { label: 'After-hours door contract $X e/4 turns', type: 'job', baseVal: 85, interval: 4, polar: 'win' },
-      { label: 'Heavy package drop $X', type: 'cash', baseVal: 195, polar: 'win' },
-      { label: 'Rapper backstage bodyguard $X', type: 'cash', baseVal: 205, polar: 'win' },
-      { label: 'Strip club velvet rope cut $X e/4 turns', type: 'job', baseVal: 95, interval: 4, polar: 'win' },
-      { label: 'Escorted duffel bag drop $X', type: 'cash', baseVal: 175, polar: 'win' },
-      { label: 'Broke up dice scam for fee $X', type: 'cash', baseVal: 150, polar: 'win' },
-      { label: 'Seized rival trap stash $X', type: 'cash', baseVal: 225, polar: 'win' },
-      { label: 'Midnight alley protection $X', type: 'cash', baseVal: 160, polar: 'win' },
-      { label: 'Casino cash cage escort $X', type: 'cash', baseVal: 190, polar: 'win' },
-      { label: 'Recovered stolen jewelry $X', type: 'cash', baseVal: 230, polar: 'win' },
+      { text: 'VIP door security fee', baseVal: 140 },
+      { text: 'overdue vigorish collect', baseVal: 185 },
+      { text: 'armored brick escort', baseVal: 215 },
+      { text: 'rival dealer shakedown', baseVal: 165 },
+      { text: 'heavy package drop', baseVal: 195 },
+      { text: 'backstage rapper guard', baseVal: 205 },
+      { text: 'duffel bag courier run', baseVal: 175 },
+      { text: 'dice scam breakup fee', baseVal: 150 },
+      { text: 'seized rival stash flip', baseVal: 225 },
+      { text: 'alley watch protection', baseVal: 160 },
+      { text: 'cash cage escort pay', baseVal: 190 },
+      { text: 'recovered stolen chain', baseVal: 230 },
+      { text: 'midnight gate watch', baseVal: 145 },
+      { text: 'vault truck shadow pay', baseVal: 210 },
+      { text: 'warehouse lockup guard', baseVal: 155 },
+      { text: 'pawn courier detail', baseVal: 170 },
+      { text: 'high-stakes room watch', baseVal: 200 },
+      { text: 'late poker game bouncer', baseVal: 165 },
+      { text: 'debt collector bonus', baseVal: 185 },
+      { text: 'truck yard night watch', baseVal: 175 },
+      { text: 'backdoor key guard fee', baseVal: 150 },
+      { text: 'recovered whip bounty', baseVal: 220 },
+      { text: 'vip garage sweep pay', baseVal: 160 },
+      { text: 'dock crate escort fee', baseVal: 205 },
     ],
     losses: [
-      { label: 'Caught with dirty strap $X loss', type: 'cash', baseVal: -175, polar: 'loss' },
-      { label: 'Shootout crossfire — Get shot', type: 'get_shot', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'Assault charge bailout $X loss', type: 'cash', baseVal: -150, polar: 'loss' },
-      { label: 'Botched trap drop $X loss', type: 'cash', baseVal: -135, polar: 'loss' },
-      { label: 'Crooked Vice shakedown $X loss', type: 'cash', baseVal: -120, polar: 'loss' },
-      { label: 'Hennessy & bottle tab $X loss', type: 'cash', baseVal: -95, polar: 'loss' },
-      { label: 'Drug habit $X e/4 turns loss', type: 'job', baseVal: -45, interval: 4, polar: 'loss' },
-      { label: 'Kevlar vest & ammo bill $X loss', type: 'cash', baseVal: -110, polar: 'loss' },
-      { label: 'Bouncer lawsuit settle $X loss', type: 'cash', baseVal: -165, polar: 'loss' },
-      { label: 'Holding cell overnight — Lose 1 turn', type: 'lose_turn', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'Rival ambush jump — lose 1/2 $$$', type: 'rob_half', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'Stolen SUV impound fee $X loss', type: 'cash', baseVal: -145, polar: 'loss' },
-      { label: 'Bad stash quality refund $X loss', type: 'cash', baseVal: -130, polar: 'loss' },
+      { text: 'dirty strap ticket fine', baseVal: -175 },
+      { text: 'assault charge bailout', baseVal: -150 },
+      { text: 'botched trap drop loss', baseVal: -135 },
+      { text: 'vice squad shakedown', baseVal: -120 },
+      { text: 'heavy bottle tab bill', baseVal: -95 },
+      { text: 'kevlar vest & ammo bill', baseVal: -110 },
+      { text: 'bouncer lawsuit settle', baseVal: -165 },
+      { text: 'SUV impound tow fee', baseVal: -145 },
+      { text: 'bad batch refund loss', baseVal: -130 },
+      { text: 'broken door repair bill', baseVal: -105 },
+      { text: 'hospital stitch bill', baseVal: -140 },
+      { text: 'lost radio gear fine', baseVal: -90 },
+      { text: 'tinted window citation', baseVal: -85 },
+      { text: 'missed escort penalty', baseVal: -125 },
+      { text: 'nightclub glass breakage', baseVal: -115 },
+      { text: 'attorney bail retainer', baseVal: -160 },
     ],
-    utilities: [
-      { label: 'Street shakedown $X', type: 'cash', baseVal: 160, polar: 'win' },
-      { label: 'Corner dead quiet — nothing', type: 'nothing', baseVal: 0, polar: 'neutral', noScale: true },
+    jobsBySide: {
+      North: [
+        { text: 'depot door contract', baseVal: 80, interval: 4 },
+        { text: 'rail yard night watch', baseVal: 85, interval: 4 },
+        { text: 'foundry gate guard post', baseVal: 90, interval: 4 },
+        { text: 'market lot patrol fee', baseVal: 75, interval: 4 },
+      ],
+      West: [
+        { text: 'marina pier guard detail', baseVal: 90, interval: 4 },
+        { text: 'sunset velvet rope post', baseVal: 95, interval: 4 },
+        { text: 'canyon garage watchman', baseVal: 85, interval: 4 },
+        { text: 'arcade door security', baseVal: 80, interval: 4 },
+      ],
+      South: [
+        { text: 'bayou warehouse detail', baseVal: 95, interval: 4 },
+        { text: 'roadhouse bounce contract', baseVal: 90, interval: 4 },
+        { text: 'crossroads vault guard', baseVal: 100, interval: 4 },
+        { text: 'riverfront escort route', baseVal: 85, interval: 4 },
+      ],
+      East: [
+        { text: 'diamond lobby post', baseVal: 110, interval: 4 },
+        { text: 'pier 9 crate security', baseVal: 105, interval: 4 },
+        { text: 'penthouse door contract', baseVal: 115, interval: 4 },
+        { text: 'skyline armored shift', baseVal: 120, interval: 4 },
+      ],
+    },
+    badJobs: [
+      { text: 'Drug habit night watch', baseVal: -45, interval: 4 },
+      { text: 'Drug habit bar tab', baseVal: -50, interval: 4 },
+      { text: 'Drug habit trap dip', baseVal: -55, interval: 4 },
+    ],
+    getShots: [
+      'shootout alley crossfire',
+      'loading dock ambush shot',
+      'rival sniper door hit',
+      'stash house fire exchange',
+    ],
+    robAlls: [
+      'trunk duffel jacked',
+      'armored car hijack wipe',
+    ],
+    robHalfs: [
+      'rival jump split stash',
+      'garage ambush half-loss',
+    ],
+    loseTurns: [
+      'holding cell overnight',
+      'tactical concussion rest',
+      'precinct questioning hold',
+    ],
+    nothings: [
+      'corner dead quiet — nothing',
+      'empty loading dock — nothing',
+    ],
+    shootOutsiders: [
+      'clear outsider off door',
+      'check rival on perimeter',
+      'ambush scout in alley',
+      'enforce turf line shot',
+    ],
+    robOutsiders: [
+      'shakedown rival duffel',
+      'strip outsider bankroll',
+      'collect turf fine cash',
+    ],
+    kidnapOutsiders: [
+      'snatch rival lookout',
+      'bag outsider at curb',
+      'pull trespasser in van',
     ],
   },
   Pimp: {
     wins: [
-      { label: 'Flip chrome rims & Vogues $X', type: 'cash', baseVal: 175, polar: 'win' },
-      { label: 'Backroom Cee-Lo sweep $X', type: 'cash', baseVal: 145, polar: 'win' },
-      { label: 'Pawn rival’s Cuban link $X', type: 'cash', baseVal: 160, polar: 'win' },
-      { label: 'PAYDAY', type: 'payday', baseVal: 0, polar: 'win', noScale: true },
-      { label: 'After-hours dice cut $X e/4 turns', type: 'job', baseVal: 100, interval: 4, polar: 'win' },
-      { label: 'Sling custom mink coats $X', type: 'cash', baseVal: 135, polar: 'win' },
-      { label: 'VIP poker table sting $X', type: 'cash', baseVal: 200, polar: 'win' },
-      { label: 'Detail & tint corner lot $X e/4 turns', type: 'job', baseVal: 85, interval: 4, polar: 'win' },
-      { label: 'Collect late street tax $X', type: 'cash', baseVal: 115, polar: 'win' },
-      { label: 'Barbershop weekend rake $X e/4 turns', type: 'job', baseVal: 95, interval: 4, polar: 'win' },
-      { label: 'Resold vintage Cadillac $X', type: 'cash', baseVal: 215, polar: 'win' },
-      { label: 'Players Ball trophy bet $X', type: 'cash', baseVal: 190, polar: 'win' },
-      { label: 'Underground dog fight win $X', type: 'cash', baseVal: 155, polar: 'win' },
-      { label: 'Chop shop bumper flip $X', type: 'cash', baseVal: 180, polar: 'win' },
-      { label: 'Club promoter guestlist cut $X', type: 'cash', baseVal: 140, polar: 'win' },
-      { label: 'Won pink slip in drag race $X', type: 'cash', baseVal: 225, polar: 'win' },
-      { label: 'Hustled tourist at pool hall $X', type: 'cash', baseVal: 125, polar: 'win' },
-      { label: 'Sell designer shades out trunk $X', type: 'cash', baseVal: 130, polar: 'win' },
+      { text: 'chrome rims & Vogues flip', baseVal: 175 },
+      { text: 'backroom Cee-Lo sweep', baseVal: 145 },
+      { text: 'rival Cuban link pawn', baseVal: 160 },
+      { text: 'custom mink coat flip', baseVal: 135 },
+      { text: 'VIP poker table sting', baseVal: 200 },
+      { text: 'overdue street tax win', baseVal: 115 },
+      { text: 'vintage Cadillac flip', baseVal: 215 },
+      { text: 'players ball trophy bet', baseVal: 190 },
+      { text: 'kennel side bet win', baseVal: 155 },
+      { text: 'chop shop bumper flip', baseVal: 180 },
+      { text: 'promoter guestlist cut', baseVal: 140 },
+      { text: 'drag race pink slip win', baseVal: 225 },
+      { text: 'pool hall hustle win', baseVal: 125 },
+      { text: 'trunk shades blowout', baseVal: 130 },
+      { text: 'gator shoe resale flip', baseVal: 145 },
+      { text: 'gold tooth jeweler flip', baseVal: 165 },
+      { text: 'custom stereo bay flip', baseVal: 150 },
+      { text: 'craps corner fade win', baseVal: 185 },
+      { text: 'auction classic whip win', baseVal: 210 },
+      { text: 'late boxing side bet', baseVal: 170 },
+      { text: 'watch box quick trade', baseVal: 155 },
+      { text: 'VIP parking lot hustle', baseVal: 120 },
+      { text: 'custom suit trunk sale', baseVal: 135 },
+      { text: 'domino tournament pot', baseVal: 160 },
     ],
     losses: [
-      { label: 'Haters set him up — Get shot', type: 'get_shot', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'Baby mama court hearing $X loss', type: 'cash', baseVal: -140, polar: 'loss' },
-      { label: 'Vice sting bailout $X loss', type: 'cash', baseVal: -185, polar: 'loss' },
-      { label: 'Caddy transmission blew $X loss', type: 'cash', baseVal: -125, polar: 'loss' },
-      { label: 'Dice game setup — lose all $$$', type: 'rob_all', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'High-roller strip club tab $X loss', type: 'cash', baseVal: -110, polar: 'loss' },
-      { label: 'Hospital stitches — Lose 1 turn', type: 'lose_turn', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'Crooked precinct payoff $X loss', type: 'cash', baseVal: -160, polar: 'loss' },
-      { label: 'Gator shoes ruined in rain $X loss', type: 'cash', baseVal: -95, polar: 'loss' },
-      { label: 'Towed whip impound fee $X loss', type: 'cash', baseVal: -135, polar: 'loss' },
-      { label: 'Snatched gold cane at club $X loss', type: 'cash', baseVal: -150, polar: 'loss' },
-      { label: 'Powder nose binge $X loss', type: 'cash', baseVal: -120, polar: 'loss' },
-      { label: 'Lost high-stakes poker hand $X loss', type: 'cash', baseVal: -170, polar: 'loss' },
-      { label: 'Jumped outside liquor store — lose 1/2 $$$', type: 'rob_half', baseVal: 0, polar: 'loss', noScale: true },
+      { text: 'baby mama court fee', baseVal: -140 },
+      { text: 'vice sting bailout', baseVal: -185 },
+      { text: 'Caddy transmission blew', baseVal: -125 },
+      { text: 'high-roller lounge tab', baseVal: -110 },
+      { text: 'crooked precinct payoff', baseVal: -160 },
+      { text: 'gator shoes rain ruined', baseVal: -95 },
+      { text: 'towed whip impound fee', baseVal: -135 },
+      { text: 'snatched gold cane bill', baseVal: -150 },
+      { text: 'late powder binge bill', baseVal: -120 },
+      { text: 'bad poker bluff loss', baseVal: -170 },
+      { text: 'scratched pearlescent paint', baseVal: -105 },
+      { text: 'missed alimony payment', baseVal: -155 },
+      { text: 'broken fur zipper repair', baseVal: -90 },
+      { text: 'blown hydraulic pump', baseVal: -140 },
+      { text: 'fake diamond chain swap', baseVal: -165 },
+      { text: 'overbooked motel fine', baseVal: -100 },
     ],
-    utilities: [
-      { label: 'Dice roll windfall $X', type: 'cash', baseVal: 150, polar: 'win' },
-      { label: 'Cruising the strip — nothing', type: 'nothing', baseVal: 0, polar: 'neutral', noScale: true },
+    /**
+     * Disjoint Pimp jobs per side — so a Southside Pimp can NEVER get the same
+     * job business as an Eastside, Westside, or Northside Pimp!
+     */
+    jobsBySide: {
+      North: [
+        { text: 'corner barbershop chair', baseVal: 85, interval: 4 },
+        { text: 'tire patch garage bay', baseVal: 90, interval: 4 },
+        { text: 'sneaker shine kiosk', baseVal: 80, interval: 4 },
+        { text: 'coin laundromat machines', baseVal: 95, interval: 4 },
+        { text: 'bodega ATM surcharge', baseVal: 85, interval: 4 },
+        { text: 'parking lot toll booth', baseVal: 100, interval: 4 },
+      ],
+      West: [
+        { text: 'window tint shop bay', baseVal: 95, interval: 4 },
+        { text: 'boardwalk arcade cabs', baseVal: 90, interval: 4 },
+        { text: 'car wash detail line', baseVal: 100, interval: 4 },
+        { text: 'rim polish warehouse', baseVal: 105, interval: 4 },
+        { text: 'skate & sneaker resale', baseVal: 85, interval: 4 },
+        { text: 'beach valet contract', baseVal: 110, interval: 4 },
+      ],
+      South: [
+        { text: 'pool hall table rake', baseVal: 100, interval: 4 },
+        { text: 'smokehouse patio bar', baseVal: 95, interval: 4 },
+        { text: 'car audio bass shop', baseVal: 105, interval: 4 },
+        { text: 'smoke & vape storefront', baseVal: 90, interval: 4 },
+        { text: 'backroom domino house', baseVal: 110, interval: 4 },
+        { text: 'custom paint booth', baseVal: 100, interval: 4 },
+      ],
+      East: [
+        { text: 'cigar lounge door cut', baseVal: 120, interval: 4 },
+        { text: 'luxury watch brokerage', baseVal: 130, interval: 4 },
+        { text: 'private valet fleet', baseVal: 115, interval: 4 },
+        { text: 'custom tailor showroom', baseVal: 125, interval: 4 },
+        { text: 'wine cellar storage', baseVal: 110, interval: 4 },
+        { text: 'equity trading desk', baseVal: 135, interval: 4 },
+      ],
+    },
+    badJobs: [
+      { text: 'Drug habit dice binge', baseVal: -50, interval: 4 },
+      { text: 'Fall in love caddy lease', baseVal: -55, interval: 4 },
+      { text: 'Drug habit late tab', baseVal: -45, interval: 4 },
+    ],
+    getShots: [
+      'haters alley setup shot',
+      'valet lot drive-by fire',
+      'dice game crossfire hit',
+      'club curb ambush shot',
+    ],
+    robAlls: [
+      'loaded dice setup cleanout',
+      'trunk bankroll hijacked',
+      'motel safe wipeout',
+    ],
+    robHalfs: [
+      'liquor store jump half',
+      'garage stickup split',
+      'barbershop ambush cut',
+    ],
+    loseTurns: [
+      'hospital stitches rest',
+      'bench warrant hold',
+      'stranded flat tire delay',
+    ],
+    nothings: [
+      'cruising the strip — nothing',
+      'foggy quiet boulevard — nothing',
+    ],
+    paydays: [
+      'corner envelope drop',
+      'block ledger payout',
+      'crew street rake',
+      'velvet house share',
+      'night shift collection',
     ],
   },
   Kingpin: {
     wins: [
-      { label: 'Wholesale brick flip $X', type: 'cash', baseVal: 325, polar: 'win' },
-      { label: 'Storefront laundromat $X e/4 turns', type: 'job', baseVal: 200, interval: 4, polar: 'win' },
-      { label: 'PAYDAY', type: 'payday', baseVal: 0, polar: 'win', noScale: true },
-      { label: 'Persuade hoe', type: 'persuade_hoe', baseVal: 0, polar: 'win', noScale: true },
-      { label: 'Position bodyguard', type: 'pos_bg', baseVal: 0, polar: 'win', noScale: true },
-      { label: 'Cartel tribute drop $X', type: 'cash', baseVal: 400, polar: 'win' },
-      { label: 'Crooked judge retainer $X', type: 'cash', baseVal: 275, polar: 'win' },
-      { label: 'Armored convoy protection cut $X', type: 'cash', baseVal: 355, polar: 'win' },
-      { label: 'VIP nightclub silent partner $X e/4 turns', type: 'job', baseVal: 250, interval: 4, polar: 'win' },
-      { label: 'Shipping dock container cut $X', type: 'cash', baseVal: 360, polar: 'win' },
-      { label: 'City council zoning kickback $X', type: 'cash', baseVal: 295, polar: 'win' },
-      { label: 'Shell company dividend $X e/4 turns', type: 'job', baseVal: 225, interval: 4, polar: 'win' },
-      { label: 'Casino junket commission $X', type: 'cash', baseVal: 340, polar: 'win' },
-      { label: 'Offshore crypto cashout $X', type: 'cash', baseVal: 375, polar: 'win' },
-      { label: 'Bribed inspector cleared route $X', type: 'cash', baseVal: 260, polar: 'win' },
-      { label: 'Bought out rival’s block $X', type: 'cash', baseVal: 310, polar: 'win' },
-      { label: 'Underground fight purse $X', type: 'cash', baseVal: 330, polar: 'win' },
+      { text: 'wholesale brick flip', baseVal: 325 },
+      { text: 'cartel tribute drop', baseVal: 400 },
+      { text: 'crooked judge retainer', baseVal: 275 },
+      { text: 'armored convoy cut', baseVal: 355 },
+      { text: 'shipping container cut', baseVal: 360 },
+      { text: 'council zoning kickback', baseVal: 295 },
+      { text: 'casino junket fee', baseVal: 340 },
+      { text: 'offshore crypto cashout', baseVal: 375 },
+      { text: 'bribed route clearance', baseVal: 260 },
+      { text: 'rival block buyout', baseVal: 310 },
+      { text: 'underground fight purse', baseVal: 330 },
+      { text: 'port manifest override', baseVal: 345 },
+      { text: 'bond trader backhand', baseVal: 385 },
+      { text: 'customs lane bypass', baseVal: 300 },
+      { text: 'hotel deed commission', baseVal: 390 },
+      { text: 'syndicate poker pot', baseVal: 350 },
+      { text: 'rail freight toll cut', baseVal: 315 },
+      { text: 'armored auction take', baseVal: 365 },
+      { text: 'luxury fleet lease cut', baseVal: 280 },
+      { text: 'maritime cargo share', baseVal: 370 },
     ],
     losses: [
-      { label: 'Federal RICO wiretap fee $X loss', type: 'cash', baseVal: -325, polar: 'loss' },
-      { label: 'Cartel hit squad — Get shot', type: 'get_shot', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'Pay taxes 10% of all $$$', type: 'tax', baseVal: 0.1, polar: 'loss', noScale: true },
-      { label: 'Fed surveillance — Lose 1 turn', type: 'lose_turn', baseVal: 0, polar: 'loss', noScale: true },
-      { label: 'Penthouse & yacht party $X loss', type: 'cash', baseVal: -275, polar: 'loss' },
-      { label: 'Stash house raided $X loss', type: 'cash', baseVal: -350, polar: 'loss' },
-      { label: 'Defense attorney retainer $X loss', type: 'cash', baseVal: -290, polar: 'loss' },
-      { label: 'Pay taxes 15% of all $$$', type: 'tax', baseVal: 0.15, polar: 'loss', noScale: true },
-      { label: 'Ex-wife mansion settlement $X loss', type: 'cash', baseVal: -315, polar: 'loss' },
-      { label: 'Corrupt accountant skimmed $X loss', type: 'cash', baseVal: -260, polar: 'loss' },
+      { text: 'federal wiretap fee', baseVal: -325 },
+      { text: 'yacht & gala blowout', baseVal: -275 },
+      { text: 'stash house raid loss', baseVal: -350 },
+      { text: 'defense counsel fee', baseVal: -290 },
+      { text: 'mansion divorce settle', baseVal: -315 },
+      { text: 'crooked CPA skim loss', baseVal: -260 },
+      { text: 'dock seizure loss', baseVal: -340 },
+      { text: 'campaign hush payout', baseVal: -285 },
+      { text: 'armored SUV wreck bill', baseVal: -270 },
+      { text: 'offshore bank freeze', baseVal: -360 },
+      { text: 'shell audit penalty', baseVal: -305 },
+      { text: 'pilot detour surcharge', baseVal: -250 },
     ],
-    utilities: [
-      { label: 'Downtown protection racket $X', type: 'cash', baseVal: 320, polar: 'win' },
+    jobsBySide: {
+      North: [
+        { text: 'northside depot freight', baseVal: 200, interval: 4 },
+        { text: 'cold storage warehouse', baseVal: 215, interval: 4 },
+        { text: 'uptown laundry chain', baseVal: 195, interval: 4 },
+        { text: 'canal tow fleet stake', baseVal: 210, interval: 4 },
+      ],
+      West: [
+        { text: 'coastal marina slip co', baseVal: 220, interval: 4 },
+        { text: 'pacific import brokerage', baseVal: 235, interval: 4 },
+        { text: 'sunset hotel wing stake', baseVal: 245, interval: 4 },
+        { text: 'canyon winery front', baseVal: 225, interval: 4 },
+      ],
+      South: [
+        { text: 'delta trucking charter', baseVal: 230, interval: 4 },
+        { text: 'bayou casino barge cut', baseVal: 250, interval: 4 },
+        { text: 'crossroads bail bonds', baseVal: 225, interval: 4 },
+        { text: 'magnolia club syndicate', baseVal: 240, interval: 4 },
+      ],
+      East: [
+        { text: 'skyline nightclub equity', baseVal: 275, interval: 4 },
+        { text: 'diamond vault holding', baseVal: 290, interval: 4 },
+        { text: 'harbor container trust', baseVal: 265, interval: 4 },
+        { text: 'empire shell dividend', baseVal: 280, interval: 4 },
+      ],
+    },
+    badJobs: [
+      { text: 'Drug habit cartel leak', baseVal: -110, interval: 4 },
+      { text: 'Fall in love penthouse tab', baseVal: -100, interval: 4 },
+    ],
+    getShots: [
+      'cartel hit squad fire',
+      'helipad sniper ambush',
+      'armored sedan crossfire',
+      'rooftop terrace hit',
+    ],
+    robAlls: [
+      'vault breach total wipe',
+      'cartel tribute seizure',
+    ],
+    robHalfs: [
+      'treasury raid half-cut',
+      'offshore wire intercept',
+    ],
+    loseTurns: [
+      'fed tail lockdown',
+      'grand jury testimony',
+      'safe house lay-low',
+    ],
+    nothings: [
+      'empire running smooth — nothing',
+      'calm harbor night — nothing',
+    ],
+    paydays: [
+      'syndicate tribute drop',
+      'empire vault sweep',
+      'boss ledger payout',
+      'territory cash share',
+      'safe house collection',
+      'district rake envelope',
+      'executive wire drop',
+      'crown treasury payout',
+      'house bankroll cut',
+      'top-floor cashout',
+      'port authority take',
+      'private vault dividend',
+    ],
+    persuadeHoes: [
+      'champagne box pitch',
+      'penthouse offer pitch',
+      'VIP roster buyout',
+      'private suite recruitment',
+    ],
+    posBgs: [
+      'rooftop sniper watch',
+      'harbor gate detail',
+      'elevator lobby post',
+      'backdoor vault detail',
+    ],
+    taxes: [
+      { text: 'federal IRS audit 10% tax', rate: 0.1 },
+      { text: 'city excise levy 15% tax', rate: 0.15 },
+      { text: 'port customs assessment 10% tax', rate: 0.1 },
     ],
   },
 };
 
 /**
+ * Number of guaranteed PAYDAY squares out of 16 per side for Kingpins.
+ * Kingpins run the board — they get LOTS of paydays on every quadrant in every deck!
+ */
+const KINGPIN_PAYDAY_QUOTA: Record<Side, number> = {
+  North: 9,
+  West: 10,
+  South: 11,
+  East: 12,
+};
+
+/**
  * Desired target count of WIN cards out of the 4 cards per square,
  * shaped by role skill & street experience:
- * - HIT (rookie): 1–2 wins (~38% good)
- * - Hoe (veteran): 2–3 wins (~57% good)
- * - BG (enforcer): 2–3 wins (~60% good)
- * - Pimp (hustler): 2–3 wins (~63% good)
- * - Kingpin (boss): 3 wins (~73% good)
- * - BB (Bottom Bitch — elite closer): 3–4 wins (~80% good)
+ * - HIT (rookie): 1–2 wins
+ * - Hoe (veteran): 2–3 wins
+ * - BG (enforcer): 2–3 wins
+ * - Pimp (hustler): 2–3 wins
+ * - Kingpin (boss): 3 wins (with heavy payday presence!)
+ * - BB (Bottom Bitch): 3–4 wins
  */
 function pickPolarityMix(
   role: Role,
   origWin: number,
   neededCards: number,
   origPolar: 'win' | 'loss' | 'neutral',
+  forcePayday: boolean,
   rng: () => number,
-): Array<'win' | 'loss' | 'utility'> {
+): Array<'win' | 'loss' | 'utility' | 'payday' | 'job' | 'special'> {
   let desiredTotalWins = 2;
-
   if (role === 'HIT') {
     desiredTotalWins = rng() < 0.45 ? 1 : 2;
-    desiredTotalWins = Math.min(2, Math.max(1, desiredTotalWins));
   } else if (role === 'Hoe') {
-    desiredTotalWins = rng() < 0.3 ? 3 : 2;
+    desiredTotalWins = rng() < 0.32 ? 3 : 2;
   } else if (role === 'BG') {
-    desiredTotalWins = rng() < 0.42 ? 3 : 2;
+    desiredTotalWins = rng() < 0.45 ? 3 : 2;
   } else if (role === 'Pimp') {
-    desiredTotalWins = rng() < 0.52 ? 3 : 2;
+    desiredTotalWins = rng() < 0.56 ? 3 : 2;
   } else if (role === 'Kingpin') {
-    desiredTotalWins = rng() < 0.85 ? 3 : 2;
+    desiredTotalWins = rng() < 0.88 ? 3 : 2;
   } else if (role === 'BB') {
     desiredTotalWins = origWin === 1 || neededCards === 4 ? (rng() < 0.35 ? 4 : 3) : 3;
   }
 
-  const neededExtraWins = Math.max(0, Math.min(neededCards, desiredTotalWins - origWin));
-  const mix: Array<'win' | 'loss' | 'utility'> = [];
-  for (let i = 0; i < neededExtraWins; i++) mix.push('win');
+  const mix: Array<'win' | 'loss' | 'utility' | 'payday' | 'job' | 'special'> = [];
+  let winsAdded = origWin;
+
+  if (forcePayday && neededCards > 0) {
+    mix.push('payday');
+    winsAdded += 1;
+  }
+
+  // Give a crisp chance for a role/side-exclusive job card on squares
+  if (mix.length < neededCards && winsAdded < desiredTotalWins && rng() < 0.22) {
+    mix.push('job');
+    winsAdded += 1;
+  }
+
+  // Special role power plays (Pimp payday, Hoe/BB free HIT, BG outsider actions, Kingpin persuade/pos_bg)
+  if (
+    mix.length < neededCards &&
+    winsAdded < desiredTotalWins &&
+    role !== 'HIT' &&
+    rng() < (role === 'BG' ? 0.32 : role === 'Kingpin' ? 0.26 : role === 'Pimp' ? 0.22 : 0.14)
+  ) {
+    mix.push('special');
+    winsAdded += 1;
+  }
+
+  while (mix.length < neededCards && winsAdded < desiredTotalWins) {
+    mix.push('win');
+    winsAdded += 1;
+  }
+
   while (mix.length < neededCards) {
-    const pool = ROLE_POOLS[role];
-    const allowUtility =
-      pool.utilities.length > 0 &&
-      !mix.includes('utility') &&
-      origPolar !== 'neutral' &&
-      rng() < 0.14;
+    const allowUtility = origPolar !== 'neutral' && rng() < 0.12 && !mix.includes('utility');
     mix.push(allowUtility ? 'utility' : 'loss');
   }
+
   return mix;
 }
 
@@ -543,10 +1065,436 @@ const SINGLETON_TYPES = new Set<OutcomeType>([
   'buy_car',
 ]);
 
+type DeckCardTable = Record<Side, Record<Role, Record<Coord, Outcome[]>>>;
+
+/** Cached full generated 1,536-card tables keyed by normalized deckId (1..10). */
+const DECK_TABLE_CACHE = new Map<number, DeckCardTable>();
+
+function buildDeckTable(deckId: number): DeckCardTable {
+  const edition = getMysteryDeckEdition(deckId);
+  const rng = mulberry32(hashSeed(`global-deck:${edition.seedTag}`));
+  const deckFlavors = DECK_FLAVORS[edition.id] ?? DECK_FLAVORS[1];
+
+  // Global deck-wide uniqueness registries — guarantees ZERO duplicate cards across
+  // ALL 4 sides × ALL 6 roles × ALL 16 squares × 4 cards = 1,536 cards per deck!
+  const usedExactLabels = new Set<string>();
+  const usedStems = new Set<string>();
+  const usedJobStems = new Set<string>();
+
+  const registerLabel = (label: string, isJob = false): boolean => {
+    const exact = label.trim().toLowerCase();
+    const stem = normalizeOutcomeStem(label);
+    if (!exact || usedExactLabels.has(exact)) return false;
+    if (stem && usedStems.has(stem)) return false;
+    if (isJob && stem && usedJobStems.has(stem)) return false;
+    usedExactLabels.add(exact);
+    if (stem) usedStems.add(stem);
+    if (isJob && stem) usedJobStems.add(stem);
+    return true;
+  };
+
+  // Pre-allocate Deck #1 anchored OUTCOMES labels so NO generated twist card anywhere on the
+  // board can ever duplicate an anchored card!
+  if (edition.keepsClassicOriginal) {
+    for (const side of SIDES) {
+      for (const role of ALL_ROLES) {
+        for (const coord of COORDS) {
+          const orig = OUTCOMES[side]?.[role]?.[coord];
+          if (orig) {
+            usedExactLabels.add(orig.label.trim().toLowerCase());
+            const stem = normalizeOutcomeStem(orig.label);
+            if (stem) usedStems.add(stem);
+            if (orig.type === 'job' && stem) usedJobStems.add(stem);
+          }
+        }
+      }
+    }
+  }
+
+  // Track which venue index each (side) uses next, shuffled per deck for freshness
+  const venueOrderBySide: Record<Side, string[]> = {
+    North: shuffleInPlace([...SIDE_VENUES.North], rng),
+    West: shuffleInPlace([...SIDE_VENUES.West], rng),
+    South: shuffleInPlace([...SIDE_VENUES.South], rng),
+    East: shuffleInPlace([...SIDE_VENUES.East], rng),
+  };
+  const venueCursor: Record<Side, number> = { North: 0, West: 0, South: 0, East: 0 };
+
+  const nextVenue = (side: Side): string => {
+    const list = venueOrderBySide[side];
+    const v = list[venueCursor[side] % list.length];
+    venueCursor[side] += 1;
+    return v;
+  };
+
+  // Pre-assign Kingpin PAYDAY square sets so quotas are hit with 100% precision
+  const kingpinPaydayCoords = new Map<Side, Set<Coord>>();
+  for (const side of SIDES) {
+    const chosen = new Set<Coord>();
+    const quota = KINGPIN_PAYDAY_QUOTA[side];
+    // Include any Deck #1 squares that already anchor a payday
+    if (edition.keepsClassicOriginal) {
+      for (const coord of COORDS) {
+        if (OUTCOMES[side]?.Kingpin?.[coord]?.type === 'payday') {
+          chosen.add(coord);
+        }
+      }
+    }
+    const candidates = shuffleInPlace(
+      COORDS.filter((c) => !chosen.has(c)),
+      rng,
+    );
+    for (const c of candidates) {
+      if (chosen.size >= quota) break;
+      chosen.add(c);
+    }
+    kingpinPaydayCoords.set(side, chosen);
+  }
+
+  // Per-(side, role) job pools so every job action is exclusively owned by that side+role
+  const sideRoleJobCursor = new Map<string, number>();
+
+  const claimUniqueCard = (
+    side: Side,
+    role: Role,
+    coord: Coord,
+    kind: 'win' | 'loss' | 'utility' | 'payday' | 'job' | 'special',
+    usedSingletons: Set<OutcomeType>,
+    preferCoordFlavor = false,
+  ): Outcome => {
+    const data = ROLE_DATA[role];
+    const scale = DISTRICT_SCALE[side];
+    const flavorList = deckFlavors;
+
+    const tryBuildCash = (def: ActionDef, suffix: string, isLoss: boolean): Outcome | null => {
+      const scaled = roundCash(def.baseVal * scale);
+      const val = isLoss ? -Math.abs(scaled) : Math.abs(scaled);
+      const absLabel = `$${Math.abs(val).toLocaleString()}`;
+      const label = isLoss
+        ? `${suffix} ${def.text} ${absLabel} loss`
+        : `${suffix} ${def.text} ${absLabel}`;
+      if (!registerLabel(label)) return null;
+      return { label, type: 'cash', val };
+    };
+
+    // 1. PAYDAY (Kingpin quota or Pimp special)
+    if (kind === 'payday' && !usedSingletons.has('payday')) {
+      const templates = data.paydays ?? ['block payout'];
+      for (let attempt = 0; attempt < 40; attempt++) {
+        const venue = nextVenue(side);
+        const tpl = templates[(attempt + Math.floor(rng() * templates.length)) % templates.length];
+        const fl = attempt === 0 ? '' : ` ${flavorList[attempt % flavorList.length]}`;
+        const label =
+          attempt < 20
+            ? `PAYDAY · ${venue}${fl} ${tpl}`
+            : `PAYDAY · ${venue} ${coord}${fl} ${tpl}`;
+        if (registerLabel(label)) {
+          usedSingletons.add('payday');
+          return { label, type: 'payday', val: 0 };
+        }
+      }
+    }
+
+    // 2. JOB (strictly disjoint per side & role — zero shared job names ever!)
+    if (kind === 'job') {
+      const key = `${side}:${role}`;
+      const jobs = data.jobsBySide[side];
+      const cursor = sideRoleJobCursor.get(key) ?? 0;
+      for (let attempt = 0; attempt < jobs.length; attempt++) {
+        const idx = (cursor + attempt) % jobs.length;
+        const jobDef = jobs[idx];
+        const val = roundCash(jobDef.baseVal * scale);
+        const interval = jobDef.interval ?? 4;
+        const venue = nextVenue(side);
+        const label = `${venue} ${jobDef.text} $${Math.abs(val).toLocaleString()} e/${interval} turns`;
+        if (registerLabel(label, true)) {
+          sideRoleJobCursor.set(key, idx + 1);
+          return { label, type: 'job', val, interval };
+        }
+      }
+      // If this side's primary job pool is fully used, fall back to a unique cash win
+      kind = 'win';
+    }
+
+    // 3. SPECIAL ROLE POWER PLAYS
+    if (kind === 'special') {
+      const specialOptions: Array<() => Outcome | null> = [];
+      if (role === 'Pimp' && !usedSingletons.has('payday')) {
+        specialOptions.push(() => {
+          const tpl = data.paydays?.[Math.floor(rng() * (data.paydays?.length || 1))] ?? 'street rake';
+          const label = `PAYDAY · ${nextVenue(side)} ${tpl}`;
+          if (!registerLabel(label)) return null;
+          usedSingletons.add('payday');
+          return { label, type: 'payday', val: 0 };
+        });
+      }
+      if ((role === 'Hoe' || role === 'BB') && data.freeHits && !usedSingletons.has('free_hit')) {
+        specialOptions.push(() => {
+          const tpl = data.freeHits![Math.floor(rng() * data.freeHits!.length)];
+          const label = `Free H.I.T · ${nextVenue(side)} ${tpl}`;
+          if (!registerLabel(label)) return null;
+          usedSingletons.add('free_hit');
+          return { label, type: 'free_hit', val: 0 };
+        });
+      }
+      if (role === 'BG') {
+        if (data.shootOutsiders && !usedSingletons.has('shoot_outsider')) {
+          specialOptions.push(() => {
+            const tpl = data.shootOutsiders![Math.floor(rng() * data.shootOutsiders!.length)];
+            const label = `Shoot outsider · ${nextVenue(side)} ${tpl}`;
+            if (!registerLabel(label)) return null;
+            usedSingletons.add('shoot_outsider');
+            return { label, type: 'shoot_outsider', val: 0 };
+          });
+        }
+        if (data.robOutsiders && !usedSingletons.has('rob_outsider_half')) {
+          specialOptions.push(() => {
+            const tpl = data.robOutsiders![Math.floor(rng() * data.robOutsiders!.length)];
+            const label = `Rob outsider $500 · ${nextVenue(side)} ${tpl}`;
+            if (!registerLabel(label)) return null;
+            usedSingletons.add('rob_outsider_half');
+            return { label, type: 'rob_outsider_half', val: 0 };
+          });
+        }
+        if (data.kidnapOutsiders && !usedSingletons.has('kidnap_outsider')) {
+          specialOptions.push(() => {
+            const tpl = data.kidnapOutsiders![Math.floor(rng() * data.kidnapOutsiders!.length)];
+            const label = `Kidnap outsider · ${nextVenue(side)} ${tpl}`;
+            if (!registerLabel(label)) return null;
+            usedSingletons.add('kidnap_outsider');
+            return { label, type: 'kidnap_outsider', val: 0 };
+          });
+        }
+      }
+      if (role === 'Kingpin') {
+        if (data.persuadeHoes && !usedSingletons.has('persuade_hoe')) {
+          specialOptions.push(() => {
+            const tpl = data.persuadeHoes![Math.floor(rng() * data.persuadeHoes!.length)];
+            const label = `Persuade hoe · ${nextVenue(side)} ${tpl}`;
+            if (!registerLabel(label)) return null;
+            usedSingletons.add('persuade_hoe');
+            return { label, type: 'persuade_hoe', val: 0 };
+          });
+        }
+        if (data.posBgs && !usedSingletons.has('pos_bg')) {
+          specialOptions.push(() => {
+            const tpl = data.posBgs![Math.floor(rng() * data.posBgs!.length)];
+            const label = `Position bodyguard · ${nextVenue(side)} ${tpl}`;
+            if (!registerLabel(label)) return null;
+            usedSingletons.add('pos_bg');
+            return { label, type: 'pos_bg', val: 0 };
+          });
+        }
+      }
+      shuffleInPlace(specialOptions, rng);
+      for (const fn of specialOptions) {
+        const res = fn();
+        if (res) return res;
+      }
+      kind = 'win';
+    }
+
+    // 4. UTILITY / NEUTRAL
+    if (kind === 'utility') {
+      const tpl = data.nothings[Math.floor(rng() * data.nothings.length)];
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const venue = nextVenue(side);
+        const label = attempt === 0 ? `${venue} ${tpl}` : `${venue} ${coord} ${tpl}`;
+        if (registerLabel(label)) {
+          return { label, type: 'nothing', val: 0 };
+        }
+      }
+      kind = 'win';
+    }
+
+    // 5. LOSS (variety of get_shot, rob_half, rob_all, lose_turn, tax, badJob, cash loss)
+    if (kind === 'loss') {
+      const roll = rng();
+      if (roll < 0.14 && !usedSingletons.has('get_shot')) {
+        const tpl = data.getShots[Math.floor(rng() * data.getShots.length)];
+        for (let a = 0; a < 18; a++) {
+          const fl = a === 0 ? '' : ` ${flavorList[a % flavorList.length]}`;
+          const label = `Get shot · ${nextVenue(side)}${fl} ${tpl}`;
+          if (registerLabel(label)) {
+            usedSingletons.add('get_shot');
+            return { label, type: 'get_shot', val: 0 };
+          }
+        }
+      } else if (roll < 0.24 && !usedSingletons.has('lose_turn')) {
+        const tpl = data.loseTurns[Math.floor(rng() * data.loseTurns.length)];
+        for (let a = 0; a < 18; a++) {
+          const label = `${nextVenue(side)} ${tpl} — lose 1 turn`;
+          if (registerLabel(label)) {
+            usedSingletons.add('lose_turn');
+            return { label, type: 'lose_turn', val: 0 };
+          }
+        }
+      } else if (roll < 0.32 && !usedSingletons.has('rob_half')) {
+        const tpl = data.robHalfs[Math.floor(rng() * data.robHalfs.length)];
+        for (let a = 0; a < 18; a++) {
+          const label = `${nextVenue(side)} ${tpl} — lose 1/2 $$$`;
+          if (registerLabel(label)) {
+            usedSingletons.add('rob_half');
+            return { label, type: 'rob_half', val: 0 };
+          }
+        }
+      } else if (roll < 0.38 && !usedSingletons.has('rob_all')) {
+        const tpl = data.robAlls[Math.floor(rng() * data.robAlls.length)];
+        for (let a = 0; a < 18; a++) {
+          const label = `${nextVenue(side)} ${tpl} — lose all $$$`;
+          if (registerLabel(label)) {
+            usedSingletons.add('rob_all');
+            return { label, type: 'rob_all', val: 0 };
+          }
+        }
+      } else if (roll < 0.48 && data.taxes && !usedSingletons.has('tax')) {
+        const tx = data.taxes[Math.floor(rng() * data.taxes.length)];
+        for (let a = 0; a < 18; a++) {
+          const label = `${nextVenue(side)} ${tx.text}`;
+          if (registerLabel(label)) {
+            usedSingletons.add('tax');
+            return { label, type: 'tax', val: tx.rate };
+          }
+        }
+      } else if (roll < 0.56 && data.badJobs.length > 0) {
+        const bj = data.badJobs[Math.floor(rng() * data.badJobs.length)];
+        const val = -Math.abs(roundCash(bj.baseVal * scale));
+        const interval = bj.interval ?? 4;
+        const label = `${nextVenue(side)} ${bj.text} $${Math.abs(val).toLocaleString()} e/${interval} turns loss`;
+        if (registerLabel(label, true)) {
+          return { label, type: 'job', val, interval };
+        }
+      }
+
+      const shuffledLosses = shuffleInPlace([...data.losses], rng);
+      for (let pass = 0; pass < flavorList.length + 1; pass++) {
+        for (const def of shuffledLosses) {
+          const venue = nextVenue(side);
+          const prefix =
+            pass === 0 && !preferCoordFlavor
+              ? venue
+              : pass <= flavorList.length
+                ? `${venue} ${flavorList[(pass - 1 + flavorList.length) % flavorList.length]}`
+                : `${venue} ${coord}`;
+          const built = tryBuildCash(def, prefix, true);
+          if (built) return built;
+        }
+      }
+      // Mathematical uniqueness guarantee fallback
+      for (let salt = 0; salt < 1000; salt++) {
+        const def = data.losses[salt % data.losses.length];
+        const venue = SIDE_VENUES[side][salt % SIDE_VENUES[side].length];
+        const fl = flavorList[(salt >> 2) % flavorList.length];
+        const built = tryBuildCash(def, `${venue} ${fl} ${coord}`, true);
+        if (built) return built;
+      }
+    }
+
+    // 6. WIN (cash score)
+    const shuffledWins = shuffleInPlace([...data.wins], rng);
+    for (let pass = 0; pass < flavorList.length + 1; pass++) {
+      for (const def of shuffledWins) {
+        const venue = nextVenue(side);
+        const prefix =
+          pass === 0 && !preferCoordFlavor
+            ? venue
+            : pass <= flavorList.length
+              ? `${venue} ${flavorList[(pass - 1 + flavorList.length) % flavorList.length]}`
+              : `${venue} ${coord}`;
+        const built = tryBuildCash(def, prefix, false);
+        if (built) return built;
+      }
+    }
+
+    // Mathematical uniqueness guarantee fallback (combining venue + flavor + coord + role tag)
+    const val = Math.abs(roundCash((data.wins[0]?.baseVal ?? 100) * scale));
+    for (let n = 0; n < 500; n++) {
+      const venue = SIDE_VENUES[side][n % SIDE_VENUES[side].length];
+      const fl = flavorList[(n + 1) % flavorList.length];
+      const act = data.wins[(n + 3) % data.wins.length].text;
+      const label = `${venue} ${fl} ${act} $${val.toLocaleString()} (${side} ${coord})`;
+      if (registerLabel(label)) {
+        return { label, type: 'cash', val };
+      }
+    }
+    return {
+      label: `${nextVenue(side)} ${coord} ${role} bonus $${val.toLocaleString()}`,
+      type: 'cash',
+      val,
+    };
+  };
+
+  const table = {} as DeckCardTable;
+
+  for (const side of SIDES) {
+    table[side] = {} as Record<Role, Record<Coord, Outcome[]>>;
+    for (const role of ALL_ROLES) {
+      table[side][role] = {} as Record<Coord, Outcome[]>;
+      const kpPaydays = role === 'Kingpin' ? kingpinPaydayCoords.get(side) : undefined;
+
+      for (const coord of COORDS) {
+        const cards: Outcome[] = [];
+        const usedSingletons = new Set<OutcomeType>();
+        let origPolar: 'win' | 'loss' | 'neutral' = 'neutral';
+        let origWin = 0;
+        let neededCards = 4;
+
+        if (edition.keepsClassicOriginal) {
+          const original: Outcome = OUTCOMES[side]?.[role]?.[coord] ?? {
+            label: `${side} ${coord} quiet block — nothing`,
+            type: 'nothing',
+            val: 0,
+          };
+          cards.push({ ...original });
+          if (SINGLETON_TYPES.has(original.type)) {
+            usedSingletons.add(original.type);
+          }
+          origPolar = classifyOutcomePolarity(original);
+          origWin = origPolar === 'win' ? 1 : 0;
+          neededCards = 3;
+        }
+
+        const forcePayday = Boolean(
+          role === 'Kingpin' && kpPaydays?.has(coord) && !usedSingletons.has('payday'),
+        );
+
+        const targetMix = pickPolarityMix(
+          role,
+          origWin,
+          neededCards,
+          origPolar,
+          forcePayday,
+          rng,
+        );
+
+        for (const kind of targetMix) {
+          cards.push(claimUniqueCard(side, role, coord, kind, usedSingletons));
+        }
+
+        // Lock the 4 cards into a fixed deterministic slot order for the entire game playthrough!
+        shuffleInPlace(cards, rng);
+        table[side][role][coord] = cards;
+      }
+    }
+  }
+
+  return table;
+}
+
+function getOrBuildDeckTable(deckId?: number): DeckCardTable {
+  const id = normalizeMysteryDeckId(deckId);
+  let table = DECK_TABLE_CACHE.get(id);
+  if (!table) {
+    table = buildDeckTable(id);
+    DECK_TABLE_CACHE.set(id, table);
+  }
+  return table;
+}
+
 /**
- * Returns the canonical 4-card deck for a given (side, role, coord, deckId):
- * - Deck #1 (Classic Block): Card 0 is the original square outcome from OUTCOMES + 3 twists.
- * - Decks #2–#10: Completely fresh, unique 4-card combinations seeded per edition across the entire game!
+ * Returns the locked, deterministic 4-card deck for (side, role, coord, deckId).
+ * All 4 cards AND their slot positions stay identical for the ENTIRE game playthrough,
+ * whoever lands on the spot!
  */
 export function getMysteryDeckForSquare(
   side: Side,
@@ -554,82 +1502,14 @@ export function getMysteryDeckForSquare(
   coord: Coord,
   deckId = 1,
 ): Outcome[] {
-  const edition = getMysteryDeckEdition(deckId);
-  const seed = hashSeed(`${edition.seedTag}:${side}:${role}:${coord}`);
-  const rng = mulberry32(seed);
-  const pool = ROLE_POOLS[role];
-
-  const usedLabels = new Set<string>();
-  const usedSingletons = new Set<OutcomeType>();
-  const cards: Outcome[] = [];
-
-  let origPolar: 'win' | 'loss' | 'neutral' = 'neutral';
-  let origWin = 0;
-  let neededCards = 4;
-
-  if (edition.keepsClassicOriginal) {
-    const original: Outcome = OUTCOMES[side]?.[role]?.[coord] ?? {
-      label: 'Quiet block — nothing',
-      type: 'nothing',
-      val: 0,
-    };
-    cards.push({ ...original });
-    usedLabels.add(original.label.toLowerCase());
-    if (SINGLETON_TYPES.has(original.type)) {
-      usedSingletons.add(original.type);
-    }
-    origPolar = classifyOutcomePolarity(original);
-    origWin = origPolar === 'win' ? 1 : 0;
-    neededCards = 3;
-  }
-
-  const targetMix = pickPolarityMix(role, origWin, neededCards, origPolar, rng);
-
-  const pickFrom = (bucket: TemplateOutcome[]): Outcome | null => {
-    const shuffled = [...bucket];
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-    }
-    for (const tpl of shuffled) {
-      const inst = instantiateTemplate(tpl, side);
-      const normLabel = inst.label.toLowerCase();
-      if (usedLabels.has(normLabel)) continue;
-      if (SINGLETON_TYPES.has(inst.type) && usedSingletons.has(inst.type)) continue;
-      usedLabels.add(normLabel);
-      if (SINGLETON_TYPES.has(inst.type)) usedSingletons.add(inst.type);
-      return inst;
-    }
-    return null;
-  };
-
-  for (const kind of targetMix) {
-    const primaryBucket =
-      kind === 'win' ? pool.wins : kind === 'utility' ? pool.utilities : pool.losses;
-    let picked = pickFrom(primaryBucket);
-    if (!picked) {
-      picked = pickFrom(kind === 'win' ? pool.losses : pool.wins);
-    }
-    if (!picked) {
-      picked = instantiateTemplate(
-        {
-          label: kind === 'win' ? 'Side hustle tip $X' : 'Street fine $X loss',
-          type: 'cash',
-          baseVal: kind === 'win' ? 65 : -65,
-          polar: kind === 'win' ? 'win' : 'loss',
-        },
-        side,
-      );
-    }
-    cards.push(picked);
-  }
-
-  return cards;
+  const table = getOrBuildDeckTable(deckId);
+  const cards = table[side]?.[role]?.[coord] ?? [];
+  return cards.map((c) => ({ ...c }));
 }
 
 /**
- * Returns the 4 outcomes from the active game's locked Mystery Deck edition,
- * freshly shuffled into random face-down slots (exact 25% odds per card).
+ * Returns the active game's locked 4 mystery cards for (side, role, coord, deckId),
+ * freshly shuffled into random face-down slots on every visit so positions cannot be memorized.
  */
 export function shuffleMysteryCardsForVisit(
   side: Side,
@@ -637,7 +1517,7 @@ export function shuffleMysteryCardsForVisit(
   coord: Coord,
   deckId = 1,
 ): Outcome[] {
-  const cards = getMysteryDeckForSquare(side, role, coord, deckId).map((c) => ({ ...c }));
+  const cards = getMysteryDeckForSquare(side, role, coord, deckId);
   for (let i = cards.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [cards[i], cards[j]] = [cards[j], cards[i]];
@@ -677,8 +1557,8 @@ export function getRoleStakesMeta(role: Role): {
       };
     case 'Kingpin':
       return {
-        oddsText: 'Boss Level · High-Stakes Moves',
-        vibe: 'Massive empire scores and power plays — only heavy heat or taxes can clip you.',
+        oddsText: 'Boss Level · Loaded With Paydays',
+        vibe: 'Heavy payday presence and empire scores — only federal heat or taxes can clip you.',
       };
   }
 }

@@ -213,6 +213,67 @@ export function loadGameFromSlot(slot: SaveSlotNumber): SaveGamePayload | null {
   }
 }
 
+export const AUTO_SAVE_STORAGE_KEY = 'pimps_and_hoes_autosave_slot_v1';
+
+export function saveAutoSaveGame(
+  game: GameState,
+  aiCount: number,
+): SavedGameMeta | null {
+  try {
+    migrateLegacySaveIfNeeded();
+    const sanitized = sanitizeGameForSave(game);
+    const meta = extractSaveMeta(game, 1, 'Auto-Save');
+    meta.slotName = `Auto-Save · Rd ${game.round}`;
+    const payload: SaveGamePayload = {
+      version: 2,
+      slot: 1,
+      savedAt: meta.savedAt,
+      game: sanitized,
+      aiCount,
+      meta,
+    };
+    localStorage.setItem(AUTO_SAVE_STORAGE_KEY, JSON.stringify(payload));
+    return meta;
+  } catch (err) {
+    console.error('Failed to auto-save game', err);
+    return null;
+  }
+}
+
+export function loadAutoSaveGame(): SaveGamePayload | null {
+  try {
+    migrateLegacySaveIfNeeded();
+    const raw = localStorage.getItem(AUTO_SAVE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return repairLoadedPayload(parsed, 1);
+  } catch (err) {
+    console.error('Failed to load auto-save game', err);
+    return null;
+  }
+}
+
+export function getAutoSaveMeta(): SavedGameMeta | null {
+  try {
+    const p = loadAutoSaveGame();
+    return p ? p.meta : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadLatestSavedGame(): SaveGamePayload | null {
+  migrateLegacySaveIfNeeded();
+  let best: SaveGamePayload | null = loadAutoSaveGame();
+  for (const slot of SAVE_SLOT_NUMBERS) {
+    const p = loadGameFromSlot(slot);
+    if (p && (!best || p.savedAt > best.savedAt)) {
+      best = p;
+    }
+  }
+  return best;
+}
+
 export function deleteSaveSlot(slot: SaveSlotNumber): void {
   try {
     localStorage.removeItem(slotStorageKey(slot));
@@ -241,7 +302,7 @@ export function getAllSavedSlotMetas(): SaveSlotsMetaMap {
 }
 
 export function getLatestSavedSlotMeta(metas: SaveSlotsMetaMap): SavedGameMeta | null {
-  let best: SavedGameMeta | null = null;
+  let best: SavedGameMeta | null = getAutoSaveMeta();
   for (const slot of SAVE_SLOT_NUMBERS) {
     const m = metas[slot];
     if (m && (!best || m.savedAt > best.savedAt)) {
@@ -254,3 +315,4 @@ export function getLatestSavedSlotMeta(metas: SaveSlotsMetaMap): SavedGameMeta |
 export function countSavedSlots(metas: SaveSlotsMetaMap): number {
   return SAVE_SLOT_NUMBERS.reduce((acc, s) => acc + (metas[s] ? 1 : 0), 0);
 }
+

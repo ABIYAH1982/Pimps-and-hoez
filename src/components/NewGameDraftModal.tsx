@@ -14,6 +14,7 @@ import { CREW_THEMES, CREW_THEME_META, getPieceArtwork } from '../game/pieceArt'
 import { sfx } from '../game/sound';
 import type { Coord, CrewTheme, DraftSlot, Side } from '../game/types';
 import type { SavedGameMeta } from '../game/saveGame';
+import type { OnlineGameSeat } from '../game/multiplayer';
 
 interface NewGameDraftModalProps {
   initialAiCount: number;
@@ -24,6 +25,7 @@ interface NewGameDraftModalProps {
   onAiCountChange: (count: number) => void;
   onCancel: () => void;
   onComplete: (slots: DraftSlot[]) => void;
+  onlineSeats?: OnlineGameSeat[] | null;
 }
 
 interface RollerEntry {
@@ -152,10 +154,25 @@ export function NewGameDraftModal({
   onAiCountChange,
   onCancel,
   onComplete,
+  onlineSeats,
 }: NewGameDraftModalProps) {
   const [aiCount, setAiCount] = useState(initialAiCount);
   const [stage, setStage] = useState<ModalStage>('ROLL');
-  const [entries, setEntries] = useState<RollerEntry[]>(() => buildInitialRollers(initialAiCount));
+  const [entries, setEntries] = useState<RollerEntry[]>(() => {
+    if (onlineSeats && onlineSeats.length > 0) {
+      return onlineSeats.map((seat) => ({
+        key: `${seat.uid}-${seat.seatIndex}`,
+        isCpu: seat.isCpu,
+        displayName: seat.displayName,
+        rolls: [],
+        roll: 0,
+        crewTheme: null,
+        side: null,
+        startCoord: null,
+      }));
+    }
+    return buildInitialRollers(initialAiCount);
+  });
   const [isRolling, setIsRolling] = useState(false);
   const [rollingKeys, setRollingKeys] = useState<Set<string>>(() => new Set());
   const [hasRolled, setHasRolled] = useState(false);

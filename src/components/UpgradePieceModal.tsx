@@ -151,10 +151,19 @@ export function UpgradePieceModal({
                         </div>
 
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[10px] font-bold">
-                          {piece.hasGun && (
-                            <span className="rounded border border-[#f5b942]/50 bg-[#2a2211] px-1.5 py-0.5 text-[#fde047]">
-                              🔫 Armed
-                              {(piece.bullets ?? 0) > 0 ? ` (${piece.bullets})` : ''}
+                          {(piece.role === 'Pimp' || piece.role === 'Kingpin') &&
+                            (player.hasGun || player.hasAk47 || piece.hasGun || piece.hasAk47) && (
+                            <span
+                              className={`rounded border px-1.5 py-0.5 ${
+                                player.hasAk47 || piece.hasAk47
+                                  ? 'border-[#fb923c]/60 bg-[#3a1d10] text-[#fdba74]'
+                                  : 'border-[#f5b942]/50 bg-[#2a2211] text-[#fde047]'
+                              }`}
+                            >
+                              {player.hasAk47 || piece.hasAk47 ? '🔥 AK-47' : '🔫 Gun'}
+                              {(player.bullets ?? piece.bullets ?? 0) > 0
+                                ? ` (${player.bullets ?? piece.bullets ?? 0})`
+                                : ''}
                             </span>
                           )}
                           <span className="rounded bg-[#22283a] px-1.5 py-0.5 text-[#cbd5e1]">

@@ -1,0 +1,136 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated player profile stored strictly under their own UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown to lobby teammates and opponents."
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional avatar URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "OnlineGameSeat": {
+      "title": "OnlineGameSeat",
+      "description": "A seat slot in an online match (up to 4 seats, human or AI).",
+      "type": "object",
+      "properties": {
+        "seatIndex": { "type": "integer" },
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "isCpu": { "type": "boolean" },
+        "ready": { "type": "boolean" },
+        "crewTheme": { "type": "string" },
+        "side": { "type": "string" },
+        "startCoord": { "type": "string" },
+        "roll": { "type": "integer" }
+      },
+      "required": ["seatIndex", "uid", "displayName", "isCpu", "ready"]
+    },
+    "OnlineGameEvent": {
+      "title": "OnlineGameEvent",
+      "description": "Latest move or turn transition event used for async turn notifications.",
+      "type": "object",
+      "properties": {
+        "seq": { "type": "integer" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "message": { "type": "string" },
+        "nextTurnUid": { "type": "string" },
+        "nextTurnName": { "type": "string" },
+        "round": { "type": "integer" },
+        "turn": { "type": "integer" },
+        "atMs": { "type": "integer" }
+      },
+      "required": ["seq", "actorUid", "actorName", "message", "nextTurnUid", "nextTurnName", "atMs"]
+    },
+    "OnlineGameRoom": {
+      "title": "OnlineGameRoom",
+      "description": "Shared multiplayer Pimps & Hoes room and live synchronized board state (native Firestore map).",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "name": { "type": "string" },
+        "hostUid": { "type": "string" },
+        "hostName": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["lobby", "active", "finished"]
+        },
+        "maxPlayers": { "type": "integer" },
+        "fillWithAi": { "type": "boolean" },
+        "participantUids": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "seats": {
+          "type": "array",
+          "items": { "$ref": "#/entities/OnlineGameSeat" }
+        },
+        "turnUid": { "type": "string" },
+        "turnPlayerId": { "type": "integer" },
+        "round": { "type": "integer" },
+        "turn": { "type": "integer" },
+        "stateSeq": { "type": "integer" },
+        "gameState": {
+          "type": "object",
+          "description": "Native Firestore Map representation of GameState (local UI modal callbacks stripped)."
+        },
+        "lastEvent": {
+          "$ref": "#/entities/OnlineGameEvent"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "roomId",
+        "name",
+        "hostUid",
+        "hostName",
+        "status",
+        "maxPlayers",
+        "fillWithAi",
+        "participantUids",
+        "seats",
+        "turnUid",
+        "stateSeq",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private authenticated player profile."
+    },
+    "/games/{roomId}": {
+      "schema": { "$ref": "#/entities/OnlineGameRoom" },
+      "description": "Multiplayer match room (up to 4 participants) supporting invite join and async multi-hour play."
+    }
+  }
+}

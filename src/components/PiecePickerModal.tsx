@@ -230,12 +230,20 @@ export function PiecePickerModal({
 
                     {/* Armed / Shots badges */}
                     <div className="absolute right-1.5 top-1.5 z-10 flex items-center gap-1">
-                      {piece.hasGun && (
+                      {(piece.role === 'Pimp' || piece.role === 'Kingpin') &&
+                        (player.hasGun || player.hasAk47 || piece.hasGun || piece.hasAk47) && (
                         <span
-                          title={`Armed with a Gun (${piece.bullets ?? 0} bullet(s) loaded)`}
-                          className="rounded border border-[#f5b942]/60 bg-[#1a160c]/95 px-1 py-0.5 font-mono text-[9px] font-black leading-none text-[#fde047]"
+                          title={`Squad ${player.hasAk47 || piece.hasAk47 ? 'AK-47' : 'Gun'} (${player.bullets ?? piece.bullets ?? 0} shared bullet(s))`}
+                          className={`rounded border bg-[#1a160c]/95 px-1 py-0.5 font-mono text-[9px] font-black leading-none ${
+                            player.hasAk47 || piece.hasAk47
+                              ? 'border-[#fb923c]/70 text-[#fdba74]'
+                              : 'border-[#f5b942]/60 text-[#fde047]'
+                          }`}
                         >
-                          🔫{(piece.bullets ?? 0) > 0 ? `×${piece.bullets}` : ''}
+                          {player.hasAk47 || piece.hasAk47 ? '🔥' : '🔫'}
+                          {(player.bullets ?? piece.bullets ?? 0) > 0
+                            ? `×${player.bullets ?? piece.bullets ?? 0}`
+                            : ''}
                         </span>
                       )}
                       {piece.shots > 0 && (

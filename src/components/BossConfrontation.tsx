@@ -9,7 +9,7 @@ export const BOSS_CONFRONTATION_TIMINGS = {
   ZOOM_IN_MS: 860,
   WALK_TO_MS: 1550,
   BUMP_MS: 320,
-  REACT_MS: 2500,
+  REACT_MS: 4800,
   WALK_BACK_MS: 1450,
 } as const;
 
@@ -24,6 +24,11 @@ export interface BossConfrontationData {
   bossCustom?: PieceCustomization;
   artwork: string | null;
   artworkFaces: 'left' | 'right';
+  victimLabel?: string;
+  victimIcon?: string;
+  victimColor?: string;
+  victimArtwork?: string | null;
+  victimArtworkFaces?: 'left' | 'right';
   fromX: number;
   fromY: number;
   toX: number;
@@ -234,8 +239,8 @@ export function BossConfrontation({
   }, [stage]);
 
   const approachFromLeft = data.toX >= data.fromX;
-  const closeOffset = approachFromLeft ? -18 : 18;
-  const bumpOffset = approachFromLeft ? -5 : 5;
+  const closeOffset = approachFromLeft ? -34 : 34;
+  const bumpOffset = approachFromLeft ? -14 : 14;
   const targetX =
     stage === 'bump' ? data.toX + bumpOffset : data.toX + closeOffset;
   const targetY = data.toY;
@@ -243,6 +248,14 @@ export function BossConfrontation({
   const isAtTarget = stage === 'walk_to' || stage === 'bump' || stage === 'react';
   const curX = isAtTarget ? targetX : data.fromX;
   const curY = isAtTarget ? targetY : data.fromY;
+
+  const victimRisen = stage === 'walk_to' || stage === 'bump' || stage === 'react';
+  const victimHit = stage === 'bump' || stage === 'react';
+  const victimX = victimRisen
+    ? data.toX + (approachFromLeft ? 22 : -22)
+    : data.toX;
+  const victimY = data.toY;
+  const victimScale = victimRisen ? 1 : 0.48;
 
   const moveDuration =
     stage === 'walk_to'
@@ -261,10 +274,18 @@ export function BossConfrontation({
     (data.artworkFaces === 'left' && facingRight) ||
     (data.artworkFaces === 'right' && !facingRight);
 
+  // Victim turns to face the approaching Boss
+  const victimFaces = data.victimArtworkFaces ?? 'left';
+  const victimFacingRight = !approachFromLeft;
+  const victimFlipX =
+    (victimFaces === 'left' && victimFacingRight) ||
+    (victimFaces === 'right' && !victimFacingRight);
+
   const isPunch = data.actionType === 'punch';
   const isWalking = stage === 'walk_to' || stage === 'walk_back';
   const lungeX = approachFromLeft ? (isPunch ? '14px' : '10px') : isPunch ? '-14px' : '-10px';
   const lungeRot = approachFromLeft ? (isPunch ? '15deg' : '11deg') : isPunch ? '-15deg' : '-11deg';
+  const victimColor = data.victimColor ?? data.bossColor;
 
   const speechBubblePortal =
     stage === 'react' && typeof document !== 'undefined'
@@ -308,6 +329,90 @@ export function BossConfrontation({
 
   return (
     <>
+      {/* Victim piece rises up to full 112px height to stand eye-to-eye with the Boss */}
+      <div
+        aria-hidden="true"
+        className="piece-3d-stage pointer-events-none absolute left-0 top-0 z-[48] flex flex-col items-center justify-end"
+        style={{
+          willChange: 'transform',
+          backfaceVisibility: 'hidden',
+          transformOrigin: '50% 82%',
+          transform: `translate3d(${victimX}px, ${victimY}px, 0) translate3d(-50%, -82%, 0) scale(${victimScale})`,
+          transition:
+            stage === 'walk_to'
+              ? 'transform 780ms cubic-bezier(0.22, 1.25, 0.36, 1)'
+              : stage === 'walk_back'
+                ? 'transform 620ms cubic-bezier(0.4, 0, 0.2, 1)'
+                : 'transform 160ms ease-out',
+        }}
+      >
+        <div
+          className={`relative z-20 flex items-end justify-center ${
+            victimHit
+              ? isPunch
+                ? 'bg-punch-recoil'
+                : 'victim-cry-tremble'
+              : ''
+          }`}
+        >
+          {data.victimArtwork ? (
+            <img
+              src={data.victimArtwork}
+              alt={data.victimLabel ?? ''}
+              className="piece-3d-img h-[112px] w-auto select-none object-contain"
+              style={victimFlipX ? { transform: 'scaleX(-1)' } : undefined}
+            />
+          ) : (
+            <div
+              className="rounded-xl border-2 bg-[#141824]/95 px-3 py-2 text-3xl shadow-2xl"
+              style={{ borderColor: victimColor }}
+            >
+              {data.victimIcon ?? '👠'}
+            </div>
+          )}
+
+          {victimHit && isPunch && (
+            <>
+              <span className="pointer-events-none absolute -top-5 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-full border border-[#fb923c]/85 bg-[#2a1205]/95 px-2 py-0.5 font-mono text-xs font-black leading-none text-[#fdba74] shadow-[0_2px_10px_rgba(249,115,22,0.75)]">
+                😵 OOF!
+              </span>
+              <span className="pointer-events-none absolute left-1/2 top-[44%] z-30 -translate-x-1/2 -translate-y-1/2 text-2xl leading-none drop-shadow-[0_0_8px_rgba(249,115,22,0.95)]">
+                💢
+              </span>
+            </>
+          )}
+
+          {victimHit && !isPunch && (
+            <>
+              <span className="pointer-events-none absolute -top-5 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-full border border-[#38bdf8]/75 bg-[#0b192c]/95 px-2 py-0.5 text-sm leading-none shadow-[0_2px_10px_rgba(56,189,248,0.6)]">
+                😭
+              </span>
+              <span className="tear-drop-left pointer-events-none absolute left-2 top-5 z-30 text-sm leading-none drop-shadow-[0_0_5px_rgba(56,189,248,0.9)]">
+                💧
+              </span>
+              <span
+                className="tear-drop-right pointer-events-none absolute right-2 top-5 z-30 text-sm leading-none drop-shadow-[0_0_5px_rgba(56,189,248,0.9)]"
+                style={{ animationDelay: '0.24s' }}
+              >
+                💧
+              </span>
+            </>
+          )}
+        </div>
+
+        {/* Victim 3D Figurine Pedestal */}
+        <div aria-hidden="true" className="relative z-10 -mt-2.5 flex w-14 flex-col items-center">
+          <span
+            className="piece-3d-pedestal-top block h-[9px] w-full rounded-full"
+            style={{
+              background: `radial-gradient(ellipse at 35% 30%, #ffffffbb 0%, ${victimColor} 58%, #0f172a 100%)`,
+              boxShadow: `0 0 14px ${victimColor}`,
+            }}
+          />
+          <span className="piece-3d-pedestal-rim -mt-[4px] block h-[5px] w-[96%] rounded-full" />
+        </div>
+      </div>
+
       <div
         aria-live="assertive"
         className="piece-3d-stage pointer-events-none absolute left-0 top-0 z-50 flex flex-col items-center justify-end"

@@ -627,11 +627,310 @@ export const KINGPIN_BG_PUNCH_LINES: string[] = [
   'THUMP! THAT SOUND? THAT’S MY PATIENCE LEAVING THE BUILDING!',
 ];
 
+interface ContextualRoastGroup {
+  id: string;
+  pattern: RegExp;
+  lines: string[];
+}
+
+/**
+ * Hilarious, non-repeating roast groups tied to the EXACT reason the crew member
+ * lost money or their turn. Ordered from most specific to broader fallback.
+ */
+const CONTEXTUAL_BOSS_ROASTS: ContextualRoastGroup[] = [
+  {
+    id: 'rideshare_purse',
+    pattern: /lost\s+purse.*rideshare|rideshare|uber|drunk\s+cab\s+detour|cab\s+fare/i,
+    lines: [
+      'HOW YOU LEAVE *MY* BAG IN A STRANGER’S HONDA CIVIC?! RATE HIM ONE STAR!',
+      'YOU PAID AN UBER $80 TO DRIVE OFF WITH MY MONEY?! GENIUS!',
+      'WHO TIPPED THE UBER DRIVER WITH THE WHOLE PURSE?! CALL TOYOTA RIGHT NOW!',
+      'A STRANGER’S BACKSEAT GOT A BETTER PAYDAY THAN I DID!!',
+      'DID YOU AT LEAST GET A FREE MINT BEFORE HE DROVE OFF WITH MY CASH?!',
+      'NEXT TIME YOU WALKIN’! MY GATORS CHEAPER THAN YOUR RIDESHARE HABITS!',
+    ],
+  },
+  {
+    id: 'ex_attack',
+    pattern: /pepper.?spray|ex.?wife|jealous\s+ex|knife|cut\s+him|cut\s+her/i,
+    lines: [
+      'YOU LET YOUR CRAZY EX PEPPER-SPRAY *AND* TAX MY WALLET?! BLOCK THAT NUMBER!',
+      'HOW MY BANKROLL END UP IN YOUR EX’S DIVORCE FUND?!',
+      'RUNNIN’ FROM A CRAZY EX WITH MY CASH IN YOUR HAND?! ZIG-ZAG NEXT TIME!',
+      'I HIRED A HUSTLER, NOT AN EPISODE OF JERRY SPRINGER!!',
+      'MY EYES BURNIN’ JUST READIN’ HOW YOUR EX JUST GOT YOU!!',
+      'WHO PAYS $100 TO GET MACE IN THE FACE?! PUT A RESTRAINING ORDER ON YOURSELF!',
+    ],
+  },
+  {
+    id: 'love_alimony',
+    pattern: /fall\s+in\s+love|heartbreak|heartache|baby\s+mama|alimony|divorce|mansion\s+divorce|family\s+emergency/i,
+    lines: [
+      'YOU OUT HERE *FALLIN’ IN LOVE* WITH MY RENT MONEY?! STOP CATCHIN’ FEELINGS!',
+      'CUPID AIN’T ON MY PAYROLL — CANCEL THAT ROMANCE IMMEDIATELY!!',
+      'WHO APPROVED A WHOLE ROM-COM ON MY CORNER?! WE RUN A BUSINESS!',
+      'BABY MAMA COURT AGAIN?! USE A CONDOM OR USE A DIFFERENT LAST NAME!',
+      'LOVE DON’T COST A THING? TELL THAT TO MY BANK STATEMENT RIGHT NOW!!',
+      'I’M NOT PAYIN’ ALIMONY ON SOMEBODY *ELSE’S* BAD DECISIONS!!',
+      'YOU GOT BUTTERFLIES IN YOUR STOMACH AND MOTHS IN MY WALLET!',
+    ],
+  },
+  {
+    id: 'mall_wig_shoplift',
+    pattern: /wig/i,
+    lines: [
+      'YOU GOT BUSTED STEALIN’ A *MALL WIG*?! MY ENTIRE REPUTATION JUST MELTED!',
+      'A $50 *WIG* TICKET?! YOU BETTA RETURN THAT THING WITH THE TAGS ON!',
+      'WHO GETS ARRESTED FOR A SYNTHETIC WIG?! CALL ME WHEN IT’S REAL HAIR!',
+      'THE MALL COP GOT MY MONEY *AND* YOUR WIG?! WALK HOME IN A BEANIE!',
+    ],
+  },
+  {
+    id: 'gator_shoes',
+    pattern: /gator\s+shoe|heel/i,
+    lines: [
+      'YOU RUINED GATOR SHOES *AND* MY BANKROLL?! PUT SOME GALOSHES ON!',
+      'WHO WEARS $300 SHOES IN A MONSOON?! BUY AN UMBRELLA, GENIUS!',
+      'SNAPPED HEELS *AGAIN*?! WALK FLAT-FOOTED ‘TIL MY MONEY COMES BACK!',
+      'MY POOR SHOES JUST FILED FOR WORKERS’ COMP!!',
+    ],
+  },
+  {
+    id: 'fake_bills',
+    pattern: /bogus\s+hundred|fake\s+hundred|counterfeit|bogus.*bill/i,
+    lines: [
+      'A *BOGUS HUNDRED*?! HOLD IT UP TO THE LIGHT — BENJAMIN WAS WINKIN’ AT YOU!',
+      'YOU TOOK MONOPOLY MONEY WITH A SHARPIE FACE ON IT?!',
+      'WHO ACCEPTS A $100 BILL PRINTED ON COPY PAPER?! CHECK THE STRIP!!',
+      'EVEN MY GRANDMA WITH NO GLASSES KNOWS THAT BILL WAS FAKE!',
+    ],
+  },
+  {
+    id: 'diamond_earring',
+    pattern: /diamond\s+stud|diamond\s+earring|drain/i,
+    lines: [
+      'WHO DROPS A DIAMOND EARRING IN A DRAIN?! GET A PLUNGER RIGHT NOW!',
+      'YOU JUST FED MY PROFIT MARGIN TO A RACCOON IN THE SEWER!!',
+      'THAT BETTER BE CUBIC ZIRCONIA OR YOU DIVIN’ DOWN THAT PIPE!',
+    ],
+  },
+  {
+    id: 'wig_hair_beauty',
+    pattern: /weave|lace.?front|dye\s+job|hair|lash|nail|salon|glam|spa/i,
+    lines: [
+      'WHO SPENDS *MY* MONEY ON A BAD LACE-FRONT AND A MANICURE?!',
+      'FIX THEM LASHES, FIX THEM NAILS, AND FIX MY DAMN BALANCE!!',
+      'I’M NOT SPONSORIN’ A SPA DAY WHILE MY WALLET ON LIFE SUPPORT!',
+      'DID THE STYLIST CHARGE YOU EXTRA FOR RUININ’ MY WHOLE NIGHT?!',
+      'A BAD DYE JOB *AND* A BILL?! WEAR A HAT AND GET BACK TO WORK!',
+    ],
+  },
+  {
+    id: 'shoes_clothes_shopping',
+    pattern: /fur|birkin|couture|dress|boutique|shopping|closet|mall\s+spree|fake\s+coach|designer\s+bag|coat\s+theft|zipper|splurg/i,
+    lines: [
+      'WHO BOUGHT A FAKE COACH BAG WITH *REAL* MONEY?! HAND ME THAT RECEIPT!',
+      'STOP SHOPPIN’ LIKE WE OWN THE MALL — WE OWN A *CORNER*!!',
+      'MY BLOOD PRESSURE JUMPED HIGHER THAN THAT BOUTIQUE PRICE TAG!',
+      'WHO TIPPED THE CASHIER MY WHOLE PROFIT MARGIN FOR A TOTE BAG?!',
+      'NO MORE BOUTIQUE SPREES ‘TIL MY MONEY COMES BACK HOME!',
+      'WE GOIN’ TO THE THRIFT STORE FOR A WHOLE MONTH AFTER THAT RECEIPT!',
+    ],
+  },
+  {
+    id: 'brawl_fight',
+    pattern: /brawl|fight|scrap|melee|feud|assault|lawsuit|glass\s+breakage|door\s+repair|mirror\s+damage/i,
+    lines: [
+      'YOU THREW HANDS AND *MY* CASH CAUGHT THE UPPERCUT?!',
+      'STOP FIGHTIN’ IN THE LOBBY — WE GETTIN’ BILLED FOR EVERY BROKEN MIRROR!',
+      'HOW YOU WIN ZERO ROUNDS *AND* PAY THE DAMAGES?!',
+      'NEXT TIME SOMEBODY TALKS TRASH, *WALK AWAY* WITH MY MONEY!',
+      'A PARKING LOT BRAWL COST US MORE THAN A LAWYER’S RETAINER!',
+      'WHO APPROVED UFC NIGHT ON MY CHECKING ACCOUNT?!',
+    ],
+  },
+  {
+    id: 'snitch_informant',
+    pattern: /snitch|informant|hush\s+payoff|campaign\s+hush|blackmail|sabotage/i,
+    lines: [
+      'A SNITCH AT THE MOTEL DESK?! STOP GIVIN’ OUT YOUR REAL NAME, GENIUS!',
+      'WHO PAYS HUSH MONEY *OUT LOUD* ON MY BLOCK?!',
+      'TELL THAT INFORMANT HE OWE *ME* A REFUND FOR RUININ’ MY EVENING!',
+      'WE RUNNIN’ A CREW, NOT A NEIGHBORHOOD GOSSIP COLUMN!!',
+      'YOU GOT BLACKMAILED WITH A POLAROID?! DELETE YOUR WHOLE EXISTENCE!',
+    ],
+  },
+  {
+    id: 'vice_arrest_jail',
+    pattern: /vice|decoy|sting|arrest|bust|warrant|lockup|holding\s+cell|detained|precinct|patrol|bail|cuff|subpoena|grand\s+jury|fed\b|wiretap|raid|dirty\s+strap|curfew|customs|seizure|attorney|defense\s+counsel|detective/i,
+    lines: [
+      'YOU COULDN’T SPOT AN UNDERCOVER COP WITH A *BADGE* ON HIS FOREHEAD?!',
+      'THE ONLY DECOY HERE IS *YOUR BRAIN* — STOP TALKIN’ TO STRANGERS IN MUSTACHES!',
+      'I’M TIRED OF PAYIN’ BAILOUTS LIKE I’M ON THE CITY COUNCIL!!',
+      'WHO BRINGS A DIRTY STRAP TO A TRAFFIC STOP?! USE A U-HAUL NEXT TIME!',
+      'A PRECINCT PAYOFF *AGAIN*?! WE ON THEIR CHRISTMAS CARD LIST!!',
+      'YOU GOT HANDCUFFED, CHARGED, *AND* STILL FORGOT TO CALL ME FIRST?!',
+      'MY LAWYER JUST BOUGHT A SECOND BOAT OFF *YOUR* ARRESTS!!',
+      'HOLDING CELL?! YOU BETTA HOLD *MY MONEY* NEXT TIME!',
+    ],
+  },
+  {
+    id: 'car_towed_crash',
+    pattern: /towed|impound|transmission|fender|crash|wreck|hydraulic|flat\s+tire|hatchback|tinted\s+window|meter\s+maid|boot\s+fee|parking|valet|paint|commut|toll|bus\s+strand|flight|layover/i,
+    lines: [
+      'YOU BLEW THE CADDY TRANSMISSION *AND* MY WHOLE WEEKEND BUDGET?!',
+      'HOW YOU GET THE WHIP TOWED *WHILE* PAYIN’ A METER MAID?!',
+      'STOP DRIVIN’ LIKE YOU’RE IN FAST & FURIOUS — MY INSURANCE CRYIN’!',
+      'A VALET FENDER DING COST US *HOW* MUCH?! TAKE THE BUS NEXT TIME!',
+      'YOU MISSED THE FLIGHT, PAID THE REBOOK, *AND* LOST MY BAG?!',
+      'WHO SCRATCHED THE PEARLESCENT PAINT?! MY SOUL JUST LEFT MY BODY!',
+      'YOU GOT THE BOOT ON A WHIP THAT AIN’T EVEN PAID OFF YET!!',
+    ],
+  },
+  {
+    id: 'drugs_drinks_party',
+    pattern: /drug|powder|binge|drink|bar\s+tab|bottle|club|party|gala|yacht|champagne|haze|smoke|afterparty|afterhours|peel\s+joint|strip\s+club|room\s+service|late\s+checkout|bad\s+batch|stash|trap\s+drop|sour\s+drop/i,
+    lines: [
+      'NOSE CANDY ON *MY* DIME?! YOU SNORTED AWAY MY ENTIRE PAYROLL!',
+      'WHO OPENED A $300 BOTTLE TAB LIKE WE JUST WON THE LOTTERY?!',
+      'YOU DRANK, DANCED, *AND* LEFT *ME* WITH THE BAR BILL?!',
+      'A BAD BATCH?! YOU TASTED IT, DIDN’T YOU?! DON’T LIE TO ME!',
+      'HOW YOU GET HIGH *AND* OUR BANK ACCOUNT GET LOW?!',
+      'YACHT PARTY?! YOU AIN’T EVEN PAID FOR A ROWBOAT YET!!',
+      'STOP PUTTIN’ LATE-NIGHT BINGES ON MY BUSINESS EXPENSE REPORT!',
+    ],
+  },
+  {
+    id: 'clinic_medical_std',
+    pattern: /clinic|std|penicillin|medical|hospital|er\s+visit|fever|flu|stitch|concussion|recovery|pharmacy|sick|bed\s+rest/i,
+    lines: [
+      'A PENICILLIN SHOT *AGAIN*?! I’M PUTTIN’ A FREQUENT-FLYER CARD AT THE CLINIC!',
+      'WHO GETS SENT TO THE ER *AND* BILLS ME FOR THE STITCHES?!',
+      'CLINIC BILL, PHARMACY BILL, *AND* ZERO PROFIT — WRAP IT UP!!',
+      'STOP KISSIN’ STRANGERS — MY HEALTH INSURANCE JUST QUIT!!',
+      'HOW YOU CATCH THE FLU *AND* AN L AT THE EXACT SAME TIME?!',
+      'I’M NOT PAYIN’ CO-PAYS FOR SOMEBODY WHO DON’T WASH THEY HANDS!',
+    ],
+  },
+  {
+    id: 'gambling_odds',
+    pattern: /roulette|poker|bluff|odds|dice|gambl|casino|bets?/i,
+    lines: [
+      'YOU BLUFFED WITH *MY* MONEY AND LOST TO A PAIR OF TWOS?!',
+      'WHO TOLD YOU TO SPIN DRUNK ROULETTE?! BET ON *LEAVIN’* THE TABLE!',
+      'THE HOUSE ALWAYS WINS — AND TODAY YOU *WAS* THE DONATION!',
+      'STOP GAMBLIN’ LIKE YOU KNOW MATH — YOU FAILED CHECKERS!',
+      'A BAD BLUFF COST US MORE THAN MY DRY-CLEANING BILL!!',
+      'NEXT TIME I’M GLUEIN’ YOUR HANDS TO YOUR POCKETS AT THE CASINO!',
+    ],
+  },
+  {
+    id: 'fake_scam_stiffed',
+    pattern: /stiffed|bogus|fake|counterfeit|scam|bounced|short\s+count|shortfall|light\s+count|deficit|deposit|refund|cancelled|appraisal|missed\s+wire|missed\s+escort|overcharge|chargeback|diamond\s+stud|dropped\s+cash|lost\s+phone|broken\s+phone/i,
+    lines: [
+      'A *BOGUS HUNDRED*?! HOLD IT UP TO THE LIGHT — BENJAMIN WAS WINKIN’ AT YOU!',
+      'WHO DROPS A DIAMOND EARRING IN A DRAIN?! GET A PLUNGER RIGHT NOW!',
+      'YOU GOT STIFFED BY A CHEAP TRICK AND JUST WAVED GOODBYE?!',
+      'A BOUNCED CHECK?! WHAT IS THIS, 1996?! CASH ONLY, GENIUS!',
+      'HOW YOU COME UP *SHORT* ON A SIMPLE ADDITION PROBLEM?!',
+      'FAKE DIAMOND SWAP, FAKE BILL, *REAL* SLAP — PAY ATTENTION!',
+      'MY BROKEN PHONE SCREEN COSTS LESS THAN YOUR EXCUSES!!',
+    ],
+  },
+  {
+    id: 'robbed_mugged_stolen',
+    pattern: /rob|mug|jump|pickpocket|snatch|hijack|wipe|safe\s+empty|vault\s+breach|heist|stolen|intercept|skim|cpa|freeze|shakedown|stickup|doorman\s+bag|bag\s+penalty/i,
+    lines: [
+      'YOU GOT PICKPOCKETED IN BROAD DAYLIGHT?! ZIP YOUR POCKETS, ROOKIE!',
+      'WHO LETS A CORNER BANDIT CLEAN OUT *MY* WHOLE ENVELOPE?!',
+      'A BAG SNATCH AT A GAS STATION?! YOU WAS BUYIN’ CHIPS, WEREN’T YOU?!',
+      'OUR ACCOUNTANT SKIMMED *AND* YOU WATCHED HIM DO IT?!',
+      'WHO ROBS THE *BODYGUARD*?! CHECK IF YOUR MUSCLES STILL WORK!',
+      'HOW YOU GET JUMPED BY TWO DUDES AND A SCOOTER?! RUN FASTER!',
+      'THEY TOOK THE WHOLE BAG AND LEFT YOU WITH *FEELINGS*!!',
+    ],
+  },
+  {
+    id: 'tax_rent_bills',
+    pattern: /tax|irs|audit|levy|excise|assessment|rent|phone\s+bill|repast|supplies|kevlar|ammo|radio\s+gear|security\s+overage|charter/i,
+    lines: [
+      'THE IRS GOT MORE OF *MY* MONEY THAN I DO!! HIDE THE LEDGER!',
+      'PAYIN’ TAXES?! WE SUPPOSED TO BE *CASH*, NOT W-2!!',
+      'WHO BOUGHT $200 OF KEVLAR AND *STILL* GOT SHORT-CHANGED?!',
+      'LOST RADIO GEAR, LATE RENT, *AND* A CITY AUDIT?! I’M MOVIN’ TO MEXICO!',
+      'MY ACCOUNTANT JUST FAINTED IN A PILE OF TAX FORMS!',
+      'EVEN UNCLE SAM IS LAUGHIN’ AT HOW MUCH WE JUST PAID!',
+    ],
+  },
+  {
+    id: 'lost_turn_delay',
+    pattern: /lose\s+1?\s*turn|day\s+off|bench|hearing\s+delay|safe\s+house|lay.?low|questioning|testimony/i,
+    lines: [
+      'YOU SKIPPIN’ A WHOLE TURN LIKE WE ON *VACATION*?! GET BACK TO WORK!',
+      'WAITIN’ ON A HEARING?! MY MONEY DON’T TAKE DAYS OFF!!',
+      'SITTIN’ ON THE BENCH WHILE EVERYBODY ELSE GETTIN’ PAID?!',
+      'I’M PAYIN’ YOU TO *HUSTLE*, NOT TO TAKE A MENTAL HEALTH DAY!',
+    ],
+  },
+];
+
+function cleanIncidentReason(rawLabel: string): string {
+  return rawLabel
+    .replace(/^[A-Za-z0-9\s.'-]+?\s·\s/i, '')
+    .replace(/\$[\d,]+/g, '')
+    .replace(/e\/\d+\s*turns?/gi, '')
+    .replace(/—\s*lose\s+(all|1\/2|\d+\s*turn).*$/i, '')
+    .replace(/\b(loss|win)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// Non-repeating shuffle queues keyed by `${queueKey}` so every line plays before repeating
+const queues: Record<string, string[]> = {};
+
+function refillContextualQueue(group: ContextualRoastGroup) {
+  const pool = [...group.lines];
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  queues[`ctx:${group.id}`] = pool;
+}
+
+function getContextualBossRoast(
+  outcomeLabel: string,
+  lossAmount?: number,
+): string | null {
+  const label = outcomeLabel.trim();
+  if (!label) return null;
+
+  for (const group of CONTEXTUAL_BOSS_ROASTS) {
+    if (group.pattern.test(label)) {
+      const key = `ctx:${group.id}`;
+      if (!queues[key] || queues[key].length === 0) {
+        refillContextualQueue(group);
+      }
+      return queues[key].pop()!;
+    }
+  }
+
+  // Clever dynamic fallback that quotes the exact reason directly so it ALWAYS matches!
+  const reason = cleanIncidentReason(label).toUpperCase();
+  const amtText = lossAmount && lossAmount > 0 ? `$${lossAmount.toLocaleString()}` : 'MY CASH';
+  if (reason.length >= 4 && reason.length <= 42) {
+    const templates = [
+      `HOW THE HELL YOU LOSE ${amtText} ON "${reason}"?! EXPLAIN THAT TO ME!!`,
+      `I JUST READ "${reason}" AND MY HAND AUTOMATICALLY SWUNG ITSELF!!`,
+      `"${reason}"?! WHO SIGNED OFF ON *THAT* STUPIDITY WITH MY MONEY?!`,
+      `YOU LOST ${amtText} OVER "${reason}"?! MY GRANDMA ABOUT TO BENCH YOU!!`,
+    ];
+    return templates[Math.floor(Math.random() * templates.length)];
+  }
+  return null;
+}
+
 // Backwards-compatible default export for East Side lines
 export const BOSS_LOSS_LINES = BOSS_LOSS_LINES_BY_THEME.East;
-
-// Non-repeating shuffle queues keyed by `${theme}:${role}` so every line plays before repeating
-const queues: Record<string, string[]> = {};
 
 function refillQueue(theme: CrewTheme, role: CrewLossRole, bossRole?: Role) {
   const isKingpinBg = role === 'BG' && bossRole === 'Kingpin';
@@ -652,7 +951,13 @@ export function getNextBossLine(
   role: CrewLossRole,
   crewTheme: CrewTheme = 'East',
   bossRole?: Role,
+  outcomeLabel?: string,
+  lossAmount?: number,
 ): string {
+  if (outcomeLabel) {
+    const contextual = getContextualBossRoast(outcomeLabel, lossAmount);
+    if (contextual) return contextual;
+  }
   const isKingpinBg = role === 'BG' && bossRole === 'Kingpin';
   const key = isKingpinBg ? `${crewTheme}:BG:Kingpin` : `${crewTheme}:${role}`;
   if (!queues[key] || queues[key].length === 0) {

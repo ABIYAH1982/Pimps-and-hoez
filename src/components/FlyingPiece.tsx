@@ -231,17 +231,13 @@ export function FlyingPiece({ anim }: FlyingPieceProps) {
         </div>
 
         <span
-          className="mt-1.5 whitespace-nowrap rounded-lg border bg-[#121623]/95 px-2.5 py-0.5 font-mono text-[10px] font-black shadow-lg"
+          className="mt-1.5 max-w-[120px] truncate rounded-lg border bg-[#121623]/95 px-2 py-0.5 font-mono text-[10px] font-black shadow-lg"
           style={{
             borderColor: isExiting ? '#fde047' : anim.color,
             color: isExiting ? '#fde047' : '#7dd3fc',
           }}
         >
-          {isExiting
-            ? `${anim.label} stepped out @ ${anim.destSide} ${anim.destCoord}`
-            : carPhase === 'launch'
-              ? `Revving up → ${anim.destSide} ${anim.destCoord}`
-              : `${anim.label} → ${anim.destSide} ${anim.destCoord}`}
+          {anim.label}
         </span>
       </div>
     );
@@ -294,10 +290,10 @@ export function FlyingPiece({ anim }: FlyingPieceProps) {
         </div>
       )}
       <span
-        className="mt-1.5 whitespace-nowrap rounded-lg border bg-[#121623]/95 px-2.5 py-0.5 font-mono text-[10px] font-black text-amber-300 shadow-lg"
+        className="mt-1.5 max-w-[120px] truncate rounded-lg border bg-[#121623]/95 px-2 py-0.5 font-mono text-[10px] font-black text-amber-300 shadow-lg"
         style={{ borderColor: anim.color }}
       >
-        {anim.label} → {anim.destSide} {anim.destCoord}
+        {anim.label}
       </span>
     </div>
   );

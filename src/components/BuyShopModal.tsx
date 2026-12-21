@@ -1,15 +1,16 @@
+import { useState } from 'react';
 import { Car, Crosshair, Paintbrush, Shield, UserPlus, X } from 'lucide-react';
 import {
   GAME_CONFIG,
-  GUN_COST,
   ROLE_META,
   SIDE_ACCENT,
   START_SQUARE,
+  canRoleUseGun,
   getBuyCost,
   getGunCost,
 } from '../game/config';
 import { getPieceDisplayName } from '../game/customization';
-import { getShootableTargetsForPiece, shortPlayerName } from '../game/engine';
+import { getShootableTargetsForPiece, getSquadArmory, shortPlayerName } from '../game/engine';
 import { CREW_THEME_META, getPieceArtwork } from '../game/pieceArt';
 import type { Coord, GameState, Piece, Player, Side } from '../game/types';
 import { PIMP_MOBILE_STYLES, PimpMobileCar } from './PimpMobileCar';
@@ -20,13 +21,15 @@ interface BuyShopModalProps {
   buySide: Side;
   selectedCoord?: Coord;
   pieces: Piece[];
-  onBuyPiece: (role: 'HIT' | 'BG' | 'Pimp') => void;
+  onBuyPiece: (role: 'HIT' | 'BG' | 'Pimp', side: Side) => void;
   onCustomizeOwnedPiece: (piece: Piece) => void;
-  onBuyGun: (pieceId: number) => void;
-  onBuyBullet: (pieceId: number) => void;
+  onBuyGun: (side: Side) => void;
+  onBuyAk47: () => void;
+  onBuyBullet: () => void;
   onOpenShootOutsider: () => void;
   onBuyCar: () => void;
   onCustomizeCar: () => void;
+  onToast?: (message: string, tone?: 'success' | 'info') => void;
   onClose: () => void;
 }
 
@@ -39,16 +42,21 @@ export function BuyShopModal({
   onBuyPiece,
   onCustomizeOwnedPiece,
   onBuyGun,
+  onBuyAk47,
   onBuyBullet,
   onOpenShootOutsider,
   onBuyCar,
   onCustomizeCar,
+  onToast,
   onClose,
 }: BuyShopModalProps) {
+  const [activeBuySide, setActiveBuySide] = useState<Side>(buySide);
   const crewTheme = player.crewTheme ?? player.homeSide;
   const carStyle = PIMP_MOBILE_STYLES[crewTheme] ?? PIMP_MOBILE_STYLES.North;
-  const bosses = pieces.filter((pc) => pc.role === 'Pimp' || pc.role === 'Kingpin');
+  const bosses = pieces.filter((pc) => canRoleUseGun(pc.role));
+  const armory = getSquadArmory(game, player);
   const canAffordCar = player.cash >= GAME_CONFIG.CAR_BUY_COST;
+  const playerPimps = pieces.filter((pc) => pc.role === 'Pimp' || pc.role === 'Kingpin');
 
   return (
     <div
@@ -90,7 +98,62 @@ export function BuyShopModal({
 
         {/* Scrollable Body */}
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
-          {/* 1. Custom Pimp Mobile ($10,000) */}
+          {/* Select Pimp & Side Selector */}
+          <section className="rounded-xl border border-[#f5b942]/50 bg-gradient-to-r from-[#1b1710] via-[#141722] to-[#12151e] p-3 shadow-md">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-base">🎩</span>
+                <h3 className="text-xs font-black uppercase tracking-wider text-[#fde047]">
+                  Select Pimp &amp; Side to Buy From
+                </h3>
+              </div>
+              <span className="text-[10px] font-bold text-[#98a0b8]">
+                Prices vary by district
+              </span>
+            </div>
+            <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {(['North', 'East', 'South', 'West'] as Side[]).map((side) => {
+                const pimpOnSide = playerPimps.find((pc) => pc.side === side);
+                const isSelected = activeBuySide === side;
+                const hitPrice = getBuyCost(side, 'HIT');
+
+                return (
+                  <button
+                    key={side}
+                    type="button"
+                    onClick={() => {
+                      if (!pimpOnSide) {
+                        if (onToast) {
+                          onToast(`You must have a Pimp on the ${side} side to buy hits & crew there!`, 'info');
+                        }
+                        return;
+                      }
+                      setActiveBuySide(side);
+                    }}
+                    className={`flex flex-col items-center justify-center rounded-xl border p-2 text-center transition-all ${
+                      isSelected
+                        ? 'border-[#f5b942] bg-[#f5b942]/25 text-white shadow-[0_0_15px_rgba(245,185,66,0.3)]'
+                        : pimpOnSide
+                          ? 'border-[#2f3447] bg-[#1a1f2d] text-[#cbd5e1] hover:border-[#f5b942]/50 hover:bg-[#222738]'
+                          : 'border-[#2f3447]/50 bg-[#0e111a] text-[#525f7a] opacity-70'
+                    }`}
+                  >
+                    <span className="text-xs font-black uppercase tracking-wide text-white">
+                      {side}
+                    </span>
+                    <span className="mt-0.5 text-[10px] font-bold text-[#fde047] truncate max-w-[100px]">
+                      {pimpOnSide ? `${pimpOnSide.role} (${pimpOnSide.coord})` : 'No Pimp Here'}
+                    </span>
+                    <span className="mt-1 font-mono text-[10.5px] font-extrabold text-[#86efac]">
+                      HIT: ${hitPrice}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 1. Custom Pimp Mobile ($5,000) */}
           <section className="rounded-xl border border-[#38bdf8]/45 bg-gradient-to-br from-[#132234] via-[#141a28] to-[#111520] p-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
@@ -139,21 +202,21 @@ export function BuyShopModal({
                     }`}
                   >
                     {canAffordCar
-                      ? `Build & Buy Car ($10,000)`
-                      : `Need $10,000 Cash`}
+                      ? `Build & Buy Car ($${GAME_CONFIG.CAR_BUY_COST.toLocaleString()})`
+                      : `Need $${GAME_CONFIG.CAR_BUY_COST.toLocaleString()} Cash`}
                   </button>
                 )}
               </div>
             </div>
           </section>
 
-          {/* 2. Guns & $700 Bullets (Pimp & Kingpin only) */}
+          {/* 2. Guns & $700 Bullets (Pimp, BG, BB & Kingpin only — HITs & Hoes cannot) */}
           <section className="rounded-xl border border-[#ef4444]/40 bg-[#1c151b] p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <Crosshair className="h-4 w-4 text-[#f87171]" />
                 <h3 className="text-sm font-black uppercase tracking-wide text-white">
-                  Guns &amp; Bullets (Pimp / Kingpin)
+                  Squad Armory (Pimp, BG, BB &amp; Kingpin)
                 </h3>
               </div>
               <span className="rounded bg-[#ef4444]/20 px-2 py-0.5 font-mono text-[10.5px] font-black text-[#fca5a5]">
@@ -161,132 +224,172 @@ export function BuyShopModal({
               </span>
             </div>
             <p className="mt-1 text-[11px] leading-snug text-[#cbd5e1]">
-              Gun prices: North ${GUN_COST.North.toLocaleString()} · South $
-              {GUN_COST.South.toLocaleString()} · West ${GUN_COST.West.toLocaleString()} · East $
-              {GUN_COST.East.toLocaleString()}. Buy a gun &amp; a{' '}
-              <strong className="text-[#fca5a5]">${GAME_CONFIG.BULLET_COST} bullet</strong>, then
-              click <strong className="text-white">Shoot Outsider</strong> before drawing a card.
-              You can only shoot rival factions on the <strong className="text-[#fde047]">same side</strong>{' '}
-              as your shooter — 1 shot ends your turn immediately (no card draw).
+              Weapons and bullets belong to your <strong className="text-white">whole squad</strong> —
+              your <strong className="text-[#fde047]">Pimp, Bodyguard, Bottom Bitch, or Kingpin</strong> on
+              a side can fire them (H.I.T.s &amp; Hoes cannot use guns). Buy a{' '}
+              <strong className="text-[#fde047]">Gun (${GAME_CONFIG.GUN_FLAT_COST.toLocaleString()})</strong>{' '}
+              for 1 shot/turn, an{' '}
+              <strong className="text-[#fb923c]">AK-47 (${GAME_CONFIG.AK47_COST.toLocaleString()})</strong>{' '}
+              for up to <strong className="text-white">{GAME_CONFIG.AK47_MAX_TARGETS} different rivals</strong>{' '}
+              on that side, or both. Firing ends your turn immediately (no card draw).
             </p>
 
-            {bosses.length === 0 ? (
-              <div className="mt-2 rounded-lg border border-[#2f3447] bg-black/30 px-3 py-2 text-xs text-[#98a0b8]">
-                No Pimp or Kingpin on the board.
-              </div>
-            ) : (
-              <div className="mt-2.5 space-y-2.5">
-                {bosses.map((boss) => {
-                  const gunCost = getGunCost(boss.side);
-                  const canAffordGun = player.cash >= gunCost;
-                  const canAffordBullet = player.cash >= GAME_CONFIG.BULLET_COST;
-                  const acc = SIDE_ACCENT[boss.side];
-                  const loadedBullets = boss.bullets ?? 0;
-                  const targets = boss.hasGun
-                    ? getShootableTargetsForPiece(game, player.id, boss.id)
-                    : [];
-                  const canFireNow =
-                    boss.hasGun &&
-                    targets.length > 0 &&
-                    (loadedBullets > 0 || canAffordBullet);
+            {/* Collective Armory Controls */}
+            {(() => {
+              const gunCost = getGunCost(activeBuySide);
+              const canAffordGun = player.cash >= gunCost;
+              const canAffordAk47 = player.cash >= GAME_CONFIG.AK47_COST;
+              const canAffordBullet = player.cash >= GAME_CONFIG.BULLET_COST;
+              const totalTargets = bosses.reduce(
+                (sum, b) => sum + getShootableTargetsForPiece(game, player.id, b.id).length,
+                0,
+              );
+              const canFireAny =
+                armory.hasAnyWeapon &&
+                totalTargets > 0 &&
+                (armory.bullets > 0 || canAffordBullet);
 
-                  return (
-                    <div
-                      key={boss.id}
-                      className="rounded-lg border border-white/10 bg-black/35 p-2.5"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 text-xs font-extrabold text-white">
-                          <span>{ROLE_META[boss.role].icon}</span>
-                          <span>{getPieceDisplayName(boss, ROLE_META[boss.role].label)}</span>
-                          {boss.customName?.trim() && (
-                            <span className="text-[10px] font-bold text-[#98a0b8]">
-                              ({ROLE_META[boss.role].short})
-                            </span>
-                          )}
-                          <span
-                            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-black ${acc.tint} ${acc.text}`}
-                          >
-                            {boss.side} {boss.coord}
-                          </span>
-                        </div>
-                        {boss.hasGun ? (
-                          <div className="flex items-center gap-1.5">
-                            <span className="inline-flex items-center gap-1 rounded-md border border-[#f5b942]/50 bg-[#2a2211] px-2 py-0.5 font-mono text-[10.5px] font-black text-[#fde047]">
-                              🔫 Armed
-                            </span>
-                            <span className="inline-flex items-center gap-1 rounded-md border border-[#ef4444]/45 bg-[#2a1416] px-2 py-0.5 font-mono text-[10.5px] font-black text-[#fca5a5]">
-                              {loadedBullets} Bullet{loadedBullets === 1 ? '' : 's'}
-                            </span>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={!canAffordGun}
-                            onClick={() => onBuyGun(boss.id)}
-                            className={`min-h-[40px] rounded-lg px-2.5 py-1.5 text-[11px] font-black transition-all active:scale-[0.98] ${
-                              canAffordGun
-                                ? 'bg-[#f5b942] text-[#111] hover:brightness-110'
-                                : 'cursor-not-allowed border border-[#2f3447] bg-[#1c2130] text-[#7c859e]'
-                            }`}
-                          >
-                            Buy Gun (${gunCost.toLocaleString()})
-                          </button>
-                        )}
-                      </div>
-
-                      {boss.hasGun && (
-                        <div className="mt-2.5 space-y-2 border-t border-white/10 pt-2.5">
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                            <button
-                              type="button"
-                              disabled={!canAffordBullet}
-                              onClick={() => onBuyBullet(boss.id)}
-                              className={`min-h-[44px] rounded-lg border px-3 py-2 text-xs font-black transition-all active:scale-[0.98] ${
-                                canAffordBullet
-                                  ? 'border-[#f5b942]/70 bg-[#2b2112] text-[#fde047] hover:bg-[#3a2c17]'
-                                  : 'cursor-not-allowed border-[#2f3447] bg-[#1a1f2d] text-[#7c859e]'
-                              }`}
-                            >
-                              + Buy Bullet (${GAME_CONFIG.BULLET_COST})
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!canFireNow}
-                              onClick={() => {
-                                onClose();
-                                onOpenShootOutsider();
-                              }}
-                              className={`min-h-[44px] rounded-lg border px-3 py-2 text-xs font-black transition-all active:scale-[0.98] ${
-                                canFireNow
-                                  ? 'border-[#ef4444]/80 bg-[#5e171d] text-white hover:bg-[#751d25]'
-                                  : 'cursor-not-allowed border-[#2f3447] bg-[#1a1f2d] text-[#7c859e]'
-                              }`}
-                            >
-                              🔫 Shoot Outsider ({boss.side} Only)
-                            </button>
-                          </div>
-                          <div className="text-[10.5px] font-semibold text-[#98a0b8]">
-                            {targets.length === 0 ? (
-                              <span>
-                                No rival BB, Pimp, Kingpin, or Bodyguard on{' '}
-                                <strong className="text-white">{boss.side} Side</strong> right now.
-                              </span>
-                            ) : (
-                              <span className="text-[#fca5a5]">
-                                {targets.length} rival target{targets.length === 1 ? '' : 's'} on{' '}
-                                <strong>{boss.side} Side</strong> · Clicking Shoot Outsider fires 1
-                                shot and ends your turn (no card draw).
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      )}
+              return (
+                <div className="mt-2.5 rounded-xl border border-white/10 bg-black/40 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10.5px] font-black ${
+                          armory.hasGun
+                            ? 'border-[#f5b942]/70 bg-[#2a2211] text-[#fde047]'
+                            : 'border-[#2f3447] bg-[#161a26] text-[#7c859e]'
+                        }`}
+                      >
+                        🔫 Gun {armory.hasGun ? '✓ Owned' : '— Not Owned'}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10.5px] font-black ${
+                          armory.hasAk47
+                            ? 'border-[#fb923c]/70 bg-[#3a1d10] text-[#fdba74]'
+                            : 'border-[#2f3447] bg-[#161a26] text-[#7c859e]'
+                        }`}
+                      >
+                        🔥 AK-47 (3x) {armory.hasAk47 ? '✓ Owned' : '— Not Owned'}
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-md border border-[#ef4444]/45 bg-[#2a1416] px-2 py-0.5 font-mono text-[10.5px] font-black text-[#fca5a5]">
+                        {armory.bullets} Shared Bullet{armory.bullets === 1 ? '' : 's'}
+                      </span>
                     </div>
-                  );
-                })}
-              </div>
-            )}
+                  </div>
+
+                  <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      disabled={armory.hasGun || !canAffordGun}
+                      onClick={() => onBuyGun(activeBuySide)}
+                      className={`min-h-[42px] rounded-lg px-3 py-2 text-xs font-black transition-all active:scale-[0.98] ${
+                        armory.hasGun
+                          ? 'cursor-default border border-[#f5b942]/50 bg-[#2a2211] text-[#fde047]'
+                          : canAffordGun
+                            ? 'bg-[#f5b942] text-[#111] hover:brightness-110'
+                            : 'cursor-not-allowed border border-[#2f3447] bg-[#1c2130] text-[#7c859e]'
+                      }`}
+                    >
+                      {armory.hasGun
+                        ? '✓ Squad Gun Owned'
+                        : `🔫 Buy Squad Gun ($${gunCost.toLocaleString()})`}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={armory.hasAk47 || !canAffordAk47}
+                      onClick={() => onBuyAk47()}
+                      className={`min-h-[42px] rounded-lg px-3 py-2 text-xs font-black transition-all active:scale-[0.98] ${
+                        armory.hasAk47
+                          ? 'cursor-default border border-[#fb923c]/60 bg-[#3a1d10] text-[#fdba74]'
+                          : canAffordAk47
+                            ? 'bg-[#fb923c] text-[#111] hover:brightness-110'
+                            : 'cursor-not-allowed border border-[#2f3447] bg-[#1c2130] text-[#7c859e]'
+                      }`}
+                    >
+                      {armory.hasAk47
+                        ? '✓ Squad AK-47 Owned (3x)'
+                        : `🔥 Buy Squad AK-47 ($${GAME_CONFIG.AK47_COST.toLocaleString()})`}
+                    </button>
+                  </div>
+
+                  {armory.hasAnyWeapon && (
+                    <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <button
+                        type="button"
+                        disabled={!canAffordBullet}
+                        onClick={() => onBuyBullet()}
+                        className={`min-h-[44px] rounded-lg border px-3 py-2 text-xs font-black transition-all active:scale-[0.98] ${
+                          canAffordBullet
+                            ? 'border-[#f5b942]/70 bg-[#2b2112] text-[#fde047] hover:bg-[#3a2c17]'
+                            : 'cursor-not-allowed border-[#2f3447] bg-[#1a1f2d] text-[#7c859e]'
+                        }`}
+                      >
+                        + Buy Shared Bullet (${GAME_CONFIG.BULLET_COST})
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canFireAny}
+                        onClick={() => {
+                          onClose();
+                          onOpenShootOutsider();
+                        }}
+                        className={`min-h-[44px] rounded-lg border px-3 py-2 text-xs font-black transition-all active:scale-[0.98] ${
+                          canFireAny
+                            ? 'border-[#ef4444]/80 bg-[#5e171d] text-white hover:bg-[#751d25]'
+                            : 'cursor-not-allowed border-[#2f3447] bg-[#1a1f2d] text-[#7c859e]'
+                        }`}
+                      >
+                        {armory.hasAk47 ? '🔥 Shoot Outsider (AK-47 · 3x)' : '🔫 Shoot Outsider'}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Quick Gun-Eligible Shooter Roster */}
+                  {bosses.length === 0 ? (
+                    <div className="mt-2.5 rounded-lg border border-[#2f3447] bg-black/30 px-3 py-2 text-xs text-[#98a0b8]">
+                      No Pimp, Bodyguard, Bottom Bitch, or Kingpin on the board (H.I.T.s &amp; Hoes
+                      cannot use guns).
+                    </div>
+                  ) : (
+                    <div className="mt-2.5 space-y-1.5 border-t border-white/10 pt-2">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-[#98a0b8]">
+                        Crew Who Can Fire Your Armory ({bosses.length}):
+                      </div>
+                      {bosses.map((boss) => {
+                        const acc = SIDE_ACCENT[boss.side];
+                        const tCount = armory.hasAnyWeapon
+                          ? getShootableTargetsForPiece(game, player.id, boss.id).length
+                          : 0;
+                        return (
+                          <div
+                            key={boss.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-[11px]"
+                          >
+                            <span className="flex items-center gap-1.5 font-extrabold text-white">
+                              <span>{ROLE_META[boss.role].icon}</span>
+                              <span>{getPieceDisplayName(boss, ROLE_META[boss.role].label)}</span>
+                              <span
+                                className={`rounded px-1.5 py-0.5 font-mono text-[9.5px] font-black ${acc.tint} ${acc.text}`}
+                              >
+                                {boss.side} {boss.coord}
+                              </span>
+                            </span>
+                            <span className={tCount > 0 ? 'font-bold text-[#fca5a5]' : 'text-[#7c859e]'}>
+                              {!armory.hasAnyWeapon
+                                ? 'Unarmed'
+                                : tCount > 0
+                                  ? `${tCount} rival target${tCount === 1 ? '' : 's'} on ${boss.side}`
+                                  : `No target on ${boss.side}`}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </section>
 
           {/* 3. Hire Crew on Selected Side */}
@@ -295,23 +398,23 @@ export function BuyShopModal({
               <div className="flex items-center gap-1.5">
                 <UserPlus className="h-4 w-4 text-[#4ade80]" />
                 <h3 className="text-sm font-black uppercase tracking-wide text-white">
-                  Hire Crew — {buySide} Side
+                  Hire Crew — {activeBuySide} Side
                 </h3>
               </div>
               <span className="text-[10.5px] font-bold text-[#98a0b8]">
-                BG joins {selectedCoord ?? START_SQUARE[buySide].Pimp}
+                BG joins {selectedCoord ?? START_SQUARE[activeBuySide as Side].Pimp}
               </span>
             </div>
             <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
               {(['HIT', 'BG', 'Pimp'] as const).map((role) => {
-                const cost = getBuyCost(buySide, role);
+                const cost = getBuyCost(activeBuySide, role);
                 const affordable = player.cash >= cost;
                 return (
                   <button
                     key={role}
                     type="button"
                     disabled={!affordable}
-                    onClick={() => onBuyPiece(role)}
+                    onClick={() => onBuyPiece(role, activeBuySide)}
                     className={`flex flex-col items-center justify-center rounded-lg border px-2.5 py-2 text-center transition-all active:scale-[0.98] ${
                       affordable
                         ? 'border-[#2ecc71]/60 bg-[#142b21] text-white hover:bg-[#1a3a2c]'
@@ -333,8 +436,8 @@ export function BuyShopModal({
             <div className="mt-2 flex items-center gap-1 text-[10.5px] text-[#98a0b8]">
               <Shield className="h-3 w-3 shrink-0" />
               <span>
-                Spawns on {buySide} Side ({ROLE_META.HIT.short} at {START_SQUARE[buySide].HIT},{' '}
-                {ROLE_META.Pimp.short} at {START_SQUARE[buySide].Pimp}).
+                Spawns on {activeBuySide} Side ({ROLE_META.HIT.short} at {START_SQUARE[activeBuySide as Side].HIT},{' '}
+                {ROLE_META.Pimp.short} at {START_SQUARE[activeBuySide as Side].Pimp}).
               </span>
             </div>
 

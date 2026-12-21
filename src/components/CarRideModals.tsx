@@ -147,9 +147,13 @@ export function CarRideCharacterModal({
                       </span>
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] font-semibold">
-                      {pc.hasGun && (
-                        <span className="text-[#fde047]">
-                          🔫 Armed{(pc.bullets ?? 0) > 0 ? ` (${pc.bullets})` : ''}
+                      {(pc.role === 'Pimp' || pc.role === 'Kingpin') &&
+                        (player.hasGun || player.hasAk47 || pc.hasGun || pc.hasAk47) && (
+                        <span className={player.hasAk47 || pc.hasAk47 ? 'text-[#fdba74]' : 'text-[#fde047]'}>
+                          {player.hasAk47 || pc.hasAk47 ? '🔥 AK-47' : '🔫 Armed'}
+                          {(player.bullets ?? pc.bullets ?? 0) > 0
+                            ? ` (${player.bullets ?? pc.bullets ?? 0})`
+                            : ''}
                         </span>
                       )}
                       {jobsOnPiece.length > 0 && (

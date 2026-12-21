@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react';
 import { FolderOpen, Save, Trash2, X } from 'lucide-react';
 import { SAVE_SLOT_NUMBERS } from '../game/saveGame';
-import type { SaveSlotNumber, SaveSlotsMetaMap } from '../game/saveGame';
+import type { SavedGameMeta, SaveSlotNumber, SaveSlotsMetaMap } from '../game/saveGame';
 import type { GameState } from '../game/types';
 
 interface SaveSlotsModalProps {
   initialTab: 'save' | 'load';
   currentGame: GameState;
   slotMetas: SaveSlotsMetaMap;
+  autoSaveMeta?: SavedGameMeta | null;
   onSaveToSlot: (slot: SaveSlotNumber, slotName: string) => void;
   onLoadFromSlot: (slot: SaveSlotNumber) => void;
+  onLoadAutoSave?: () => void;
   onDeleteSlot: (slot: SaveSlotNumber) => void;
   onClose: () => void;
 }
@@ -18,8 +20,10 @@ export function SaveSlotsModal({
   initialTab,
   currentGame,
   slotMetas,
+  autoSaveMeta,
   onSaveToSlot,
   onLoadFromSlot,
+  onLoadAutoSave,
   onDeleteSlot,
   onClose,
 }: SaveSlotsModalProps) {
@@ -46,7 +50,7 @@ export function SaveSlotsModal({
 
   return (
     <div
-      className="fixed inset-0 z-[65] flex items-center justify-center bg-black/85 p-3 backdrop-blur-xs"
+      className="fixed inset-0 z-[110] flex items-center justify-center bg-black/85 p-3 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label="Save and Load Slots"
@@ -104,6 +108,48 @@ export function SaveSlotsModal({
 
         {/* Slots List */}
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3.5">
+          {tab === 'load' && autoSaveMeta && (
+            <div className="rounded-xl border border-[#eab308]/60 bg-gradient-to-r from-[#2a220e] via-[#1c1a17] to-[#141724] p-3 shadow-md">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-md bg-[#eab308] px-2 py-0.5 font-mono text-[10px] font-black uppercase text-[#111]">
+                      ⚡ Turn Auto-Save
+                    </span>
+                    <span className="truncate text-sm font-black text-[#fef08a]">
+                      {autoSaveMeta.slotName || `Auto-Save · Rd ${autoSaveMeta.round}`}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[#cbd5e1]">
+                    <span className="font-mono font-bold text-[#fde047]">
+                      Round {autoSaveMeta.round} · Turn {autoSaveMeta.turn}
+                    </span>
+                    <span>·</span>
+                    <span className="truncate">{autoSaveMeta.activePlayerName}&apos;s turn</span>
+                    <span>·</span>
+                    <span>{autoSaveMeta.deckCount} cards left</span>
+                    <span>·</span>
+                    <span className="text-[#a1a1aa]">{autoSaveMeta.dateStr}</span>
+                  </div>
+                </div>
+              </div>
+              <div className="mt-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onLoadAutoSave) {
+                      onLoadAutoSave();
+                    }
+                  }}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[10px] bg-gradient-to-r from-[#f59e0b] to-[#eab308] px-4 text-xs font-black uppercase tracking-wide text-[#111] shadow transition-all hover:brightness-110 active:scale-[0.98]"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  <span>Resume Auto-Saved Game</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {SAVE_SLOT_NUMBERS.map((slot) => {
             const meta = slotMetas[slot];
             const placeholderName =

@@ -6,11 +6,10 @@ import {
   getBuyCost,
 } from '../game/config';
 import { getPieceDisplayName } from '../game/customization';
-import { shortPlayerName } from '../game/engine';
 import { getPieceArtwork } from '../game/pieceArt';
 import { getCityTurfDominance } from '../game/turf';
 import type { Coord, GameState, MoveDest, Piece, Side } from '../game/types';
-import { BoardSideBackdrop, SIDE_BOARD_THEMES } from './BoardSideBackdrop';
+import { BoardSideBackdrop, SIDE_BOARD_THEMES, StreetAmbientLayer } from './BoardSideBackdrop';
 
 interface BoardQuadrantsProps {
   state: GameState;
@@ -39,20 +38,15 @@ export function BoardQuadrants({
   onCellClick,
   registerCellRef,
 }: BoardQuadrantsProps) {
+  const cityDominance = getCityTurfDominance(state.pieces, state.players);
+
   return (
     <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
       {SIDES.map((side) => {
         const theme = SIDE_BOARD_THEMES[side];
         const isActiveBlock = selectedPiece?.side === side;
         const sidePieces = state.pieces.filter((pc) => pc.side === side);
-        const jobsOnSide = state.players.flatMap((p) =>
-          (p.sideJobs[side] ?? []).map((job) => ({
-            player: p,
-            job,
-            nextTurn: p.turnsTaken + job.counter,
-            isNeg: job.val < 0 || /fall in love|drug habit/i.test(job.label),
-          })),
-        );
+        const dom = cityDominance[side];
 
         return (
           <section
@@ -63,27 +57,34 @@ export function BoardQuadrants({
               background: theme.containerGradient,
               boxShadow: isActiveBlock ? undefined : theme.glowShadow,
             }}
-            className={`relative scroll-mt-24 overflow-hidden rounded-2xl border-2 p-2 transition-all duration-200 sm:p-2.5 ${
+            className={`relative scroll-mt-24 rounded-2xl border-2 p-2 pb-6 transition-all duration-200 sm:p-2.5 sm:pb-7 ${
               isActiveBlock ? theme.borderActive : theme.borderIdle
             }`}
           >
-            {/* Custom City / Barrio / Hood / West Coast Skyline Backdrop */}
-            <BoardSideBackdrop side={side} />
-
-            {/* Subtle dark contrast vignette so tiles and text always pop */}
+            {/* Sharp, Unblurred Vibrant City / Barrio / Hood / West Coast Skyline Backdrop */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/20 via-transparent to-black/30"
-            />
+              className="pointer-events-none absolute inset-0 overflow-hidden rounded-[14px]"
+            >
+              <BoardSideBackdrop side={side} />
+            </div>
+
+            {/* Animated Blowing Papers, Street Flyers & Rolling Hood Tumbleweeds */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-[8] overflow-hidden rounded-[14px]"
+            >
+              <StreetAmbientLayer side={side} />
+            </div>
 
             <div className="relative z-10">
               {/* Big District Marquee Header */}
               <div
                 style={{ background: theme.headerGradient }}
-                className="mb-1.5 overflow-hidden rounded-xl border border-white/15 px-2.5 py-1.5 backdrop-blur-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_4px_12px_rgba(0,0,0,0.45)]"
+                className="mb-1.5 overflow-hidden rounded-xl border border-white/25 px-2.5 py-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_4px_14px_rgba(0,0,0,0.45)]"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <h2
                       className={`font-display text-xl font-black uppercase leading-none tracking-tight sm:text-2xl ${theme.titleTextClass}`}
                     >
@@ -95,25 +96,23 @@ export function BoardQuadrants({
                       {theme.districtTag}
                     </div>
                   </div>
-                  <div className="shrink-0 flex items-center gap-1.5 text-right">
-                    {(() => {
-                      const cityDominance = getCityTurfDominance(state.pieces, state.players);
-                      const dom = cityDominance[side];
-                      if (!dom.owner) return null;
-                      return (
-                        <span
-                          className="inline-flex items-center gap-1 rounded-lg border border-amber-400/80 bg-amber-500/25 px-2 py-0.5 font-mono text-[10px] font-black uppercase tracking-wide text-amber-300 shadow-[0_0_8px_rgba(245,185,66,0.3)]"
-                          title={`${dom.owner.name} holds Turf Dominance (${dom.crewCount} crew) — Rivals pay $${dom.tollAmount} toll`}
-                        >
-                          👑 {dom.owner.name} (${dom.tollAmount} Toll)
-                        </span>
-                      );
-                    })()}
+                  <div className="shrink-0 text-right">
                     <span className="inline-block rounded-lg border border-white/20 bg-black/45 px-2 py-0.5 font-mono text-[11px] font-black tabular-nums text-white shadow">
                       {sidePieces.length} PCS
                     </span>
                   </div>
                 </div>
+
+                {dom?.owner && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <span
+                      className="inline-flex max-w-full items-center gap-1 truncate rounded-lg border border-amber-400/80 bg-amber-500/25 px-2 py-0.5 font-mono text-[10px] font-black uppercase tracking-wide text-amber-300 shadow-[0_0_8px_rgba(245,185,66,0.3)]"
+                      title={`${dom.owner.name} holds Turf Dominance (${dom.crewCount} crew) — Rivals pay $${dom.tollAmount} entry toll & 15% of earnings on ${side}`}
+                    >
+                      👑 {dom.owner.name} (${dom.tollAmount} Toll · 15% Cut)
+                    </span>
+                  </div>
+                )}
 
                 <div
                   aria-hidden="true"
@@ -122,31 +121,10 @@ export function BoardQuadrants({
                 />
               </div>
 
-              <div className="mb-1.5 rounded-lg border border-white/10 bg-black/45 px-2 py-0.5 text-[10px] font-bold leading-snug text-white/85 backdrop-blur-xs">
+              <div className="mb-2 rounded-lg border border-white/20 bg-black/50 px-2 py-0.5 text-[10px] font-bold leading-snug text-white shadow-sm">
                 Hire: H.I.T ${getBuyCost(side, 'HIT')} · BG ${getBuyCost(side, 'BG')} · Pimp $
-                {getBuyCost(side, 'Pimp')} · Jobs: Specific Upfront + e/4t
+                {getBuyCost(side, 'Pimp')}
               </div>
-
-              {jobsOnSide.length > 0 && (
-                <div className="mb-2 flex flex-col gap-1">
-                  {jobsOnSide.map(({ player, job, nextTurn, isNeg }) => {
-                    const shortOwner = shortPlayerName(player);
-                    return (
-                      <div
-                        key={`${player.id}-${job.id}`}
-                        className={`rounded-lg border px-2.5 py-1 text-[10.5px] font-extrabold leading-tight shadow ${
-                          isNeg
-                            ? 'border-[#e74c3c]/60 bg-[#3a1216]/90 text-[#ff9e96]'
-                            : 'border-[#f5b942]/60 bg-[#2b200f]/90 text-[#fde047]'
-                        }`}
-                      >
-                        {shortOwner}: {job.label} ({isNeg ? '-' : '+'}${Math.abs(job.val)} · T
-                        {nextTurn})
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
 
               {/* 4x4 Beveled 3D City Block Grid */}
               <div className="grid grid-cols-4 gap-1 sm:gap-1.5">
@@ -191,7 +169,7 @@ export function BoardQuadrants({
                       aria-label={`${side} ${coord}, ${occ.length} of 2 occupied${
                         legal ? ', legal move' : isPositioningBg ? ', place bodyguard here' : ''
                       }`}
-                      className={`relative flex min-h-[68px] sm:min-h-[76px] flex-col justify-between rounded-[10px] border border-b-[3px] px-1.5 py-1 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_4px_10px_rgba(0,0,0,0.48)] backdrop-blur-[2px] transition-transform duration-150 ease-out active:translate-y-[1px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5b942] ${
+                      className={`relative flex min-h-[68px] sm:min-h-[76px] flex-col justify-between rounded-[10px] border border-b-[3px] px-1.5 py-1 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_4px_10px_rgba(0,0,0,0.42)] transition-transform duration-150 ease-out active:translate-y-[1px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f5b942] ${
                         hasArtwork ? 'z-10 overflow-visible' : 'overflow-hidden'
                       } ${cellStyle}`}
                     >
@@ -221,6 +199,10 @@ export function BoardQuadrants({
                             const shortDisplay = pc.customName?.trim()
                               ? pc.customName.trim()
                               : meta.short;
+                            const isBoss = pc.role === 'Pimp' || pc.role === 'Kingpin';
+                            const squadHasAk = isBoss && Boolean(own?.hasAk47 || pc.hasAk47);
+                            const squadHasGun = isBoss && Boolean(own?.hasGun || own?.hasAk47 || pc.hasGun || pc.hasAk47);
+                            const squadBullets = squadHasGun ? (own?.bullets ?? pc.bullets ?? 0) : 0;
                             if (art) {
                               const heightCls =
                                 visibleOcc.length === 1
@@ -230,7 +212,7 @@ export function BoardQuadrants({
                               return (
                                 <span
                                   key={pc.id}
-                                  title={`${own?.name ?? 'Player'} · ${displayLabel} (${meta.label})${pc.hasGun ? ' · Armed' : ''} · ${pc.shots}/${GAME_CONFIG.MAX_SHOTS} shots`}
+                                  title={`${own?.name ?? 'Player'} · ${displayLabel} (${meta.label})${squadHasAk ? ' · Squad AK-47' : squadHasGun ? ' · Squad Gun' : ''} · ${pc.shots}/${GAME_CONFIG.MAX_SHOTS} shots`}
                                   className="piece-3d-stage relative inline-flex flex-col items-center justify-end"
                                 >
                                   <span
@@ -298,12 +280,17 @@ export function BoardQuadrants({
                                         </span>
                                       </>
                                     )}
-                                    {pc.hasGun && (
+                                    {squadHasGun && (
                                       <span
-                                        title={`Armed with Gun (${pc.bullets ?? 0} bullet(s) loaded)`}
-                                        className="absolute -left-1 -top-0.5 z-30 rounded-full border border-[#f5b942]/70 bg-[#111520]/95 px-1 text-[8px] font-black leading-[13px] text-[#fde047] shadow-md"
+                                        title={`Squad ${squadHasAk ? 'AK-47' : 'Gun'} (${squadBullets} shared bullet(s))`}
+                                        className={`absolute -left-1 -top-0.5 z-30 rounded-full border bg-[#111520]/95 px-1 text-[8px] font-black leading-[13px] shadow-md ${
+                                          squadHasAk
+                                            ? 'border-[#fb923c]/80 text-[#fdba74]'
+                                            : 'border-[#f5b942]/70 text-[#fde047]'
+                                        }`}
                                       >
-                                        🔫{(pc.bullets ?? 0) > 0 ? pc.bullets : ''}
+                                        {squadHasAk ? '🔥' : '🔫'}
+                                        {squadBullets > 0 ? squadBullets : ''}
                                       </span>
                                     )}
                                     {isInWhip && (
@@ -353,7 +340,7 @@ export function BoardQuadrants({
                             return (
                               <span
                                 key={pc.id}
-                                title={`${own?.name ?? 'Player'} · ${displayLabel} (${meta.label})${pc.hasGun ? ` · Armed (${pc.bullets ?? 0} bullets)` : ''} · ${pc.shots}/${GAME_CONFIG.MAX_SHOTS} shots`}
+                                title={`${own?.name ?? 'Player'} · ${displayLabel} (${meta.label})${squadHasGun ? ` · Squad ${squadHasAk ? 'AK-47' : 'Gun'} (${squadBullets} shared bullets)` : ''} · ${pc.shots}/${GAME_CONFIG.MAX_SHOTS} shots`}
                                 style={{ borderColor: ownerColor }}
                                 className={`inline-flex items-center gap-0.5 rounded-[6px] border-[1.5px] bg-[#12151e]/95 px-1.5 py-0.5 font-mono text-[8.5px] font-black leading-none text-white shadow-md ${
                                   isPunched
@@ -367,9 +354,12 @@ export function BoardQuadrants({
                                   {isPunched ? '😵' : isCrying ? '😭' : meta.icon}
                                 </span>
                                 <span>{shortDisplay}</span>
-                                {pc.hasGun && (
-                                  <span title={`Armed (${pc.bullets ?? 0} bullets)`}>
-                                    🔫{(pc.bullets ?? 0) > 0 ? pc.bullets : ''}
+                                {squadHasGun && (
+                                  <span
+                                    title={`Squad ${squadHasAk ? 'AK-47' : 'Gun'} (${squadBullets} shared bullets)`}
+                                  >
+                                    {squadHasAk ? '🔥' : '🔫'}
+                                    {squadBullets > 0 ? squadBullets : ''}
                                   </span>
                                 )}
                                 {pc.shots > 0 && (

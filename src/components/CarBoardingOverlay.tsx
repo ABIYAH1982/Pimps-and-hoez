@@ -50,7 +50,7 @@ export function CarBoardingOverlay({ data, onComplete }: CarBoardingOverlayProps
     const t1 = window.setTimeout(() => setStage('walk'), 380);
     const t2 = window.setTimeout(() => setStage('board'), 1120);
     const t3 = window.setTimeout(() => setStage('ready'), 1640);
-    const t4 = window.setTimeout(() => onComplete(), 2180);
+    const t4 = window.setTimeout(() => onComplete(), 3600);
     return () => {
       window.clearTimeout(t1);
       window.clearTimeout(t2);
@@ -153,14 +153,10 @@ export function CarBoardingOverlay({ data, onComplete }: CarBoardingOverlayProps
         )}
 
         <span
-          className="mt-1.5 whitespace-nowrap rounded-lg border bg-[#121623]/95 px-2.5 py-0.5 font-mono text-[10px] font-black text-[#7dd3fc] shadow-lg"
+          className="mt-1.5 max-w-[120px] truncate rounded-lg border bg-[#121623]/95 px-2 py-0.5 font-mono text-[10px] font-black text-[#7dd3fc] shadow-lg"
           style={{ borderColor: data.color }}
         >
-          {stage === 'pullup'
-            ? `Pulling up on ${data.side}…`
-            : stage === 'walk'
-              ? `${data.name} walking to car…`
-              : `${data.name} boarded! Draw card to drive`}
+          {data.name}
         </span>
       </div>
 

@@ -172,7 +172,7 @@ function getOutcomeEffectHint(outcome: Outcome, player: Player): string {
     case 'kidnap_outsider':
       return 'Remove a rival piece on this side from the board';
     case 'pos_bg':
-      return 'Reposition your Bodyguard anywhere on the board';
+      return 'Move your Bodyguard anywhere on the board — turn ends, no square effect';
     case 'persuade_hoe':
       return 'Convert a rival H.I.T., Hoe, or Bottom Bitch to your crew';
     case 'buy_car':
@@ -367,7 +367,7 @@ export function MysteryCardsModal({
             </div>
           ) : (
             <div className="flex items-center justify-between gap-2 text-xs text-[#98a0b8]">
-              <span>Four different street outcomes are shuffled underneath.</span>
+              <span>Same four unique cards all game — shuffled into new spots each visit.</span>
               <span className="shrink-0 font-mono font-bold text-[#f5b942] tabular-nums">
                 Cash: ${player.cash.toLocaleString()}
               </span>

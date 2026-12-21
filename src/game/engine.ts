@@ -12,6 +12,7 @@ import {
   SHOOTABLE,
   SIDES,
   START_SQUARE,
+  canRoleUseGun,
   getBuyCost,
   getGunCost,
   getUpgradeCost,
@@ -46,6 +47,7 @@ import type {
   Side,
   SideJob,
 } from './types';
+import { computeTurfEarningsCut, TURF_TOLL_RATES } from './turf';
 import { sfx } from './sound';
 
 export function buildDeck(): Coord[] {
@@ -269,17 +271,73 @@ export function computeSameSidePayday(state: GameState, player: Player, piece: P
   return { total, crewCount: crewOnSide.length, targetSide };
 }
 
-export function eliminatePlayer(state: GameState, player: Player, reason: string) {
-  if (player.eliminated) return;
+export interface TakeoverSummary {
+  victimName: string;
+  inheritedCash: number;
+  inheritedPiecesCount: number;
+}
+
+export function eliminatePlayer(
+  state: GameState,
+  player: Player,
+  reason: string,
+  options?: { killerPlayerId?: number },
+): TakeoverSummary | null {
+  if (player.eliminated) return null;
   player.eliminated = true;
   if (!player.isCpu) {
     state.gameOverReason = reason;
   }
-  state.pieces = state.pieces.filter((pc) => pc.ownerId !== player.id);
+
   for (const s of SIDES) {
     player.sideJobs[s] = [];
   }
+
+  const killer =
+    options?.killerPlayerId !== undefined ? state.players[options.killerPlayerId] : undefined;
+  if (killer && !killer.eliminated && !killer.isCpu && killer.id !== player.id) {
+    const inheritedCash = Math.max(0, player.cash);
+    player.cash = 0;
+
+    let inheritedPiecesCount = 0;
+    for (const pc of state.pieces) {
+      if (pc.ownerId === player.id) {
+        pc.ownerId = killer.id;
+        pc.customization = undefined;
+        inheritedPiecesCount++;
+      }
+    }
+
+    if (inheritedCash > 0) {
+      applyCashDelta(
+        state,
+        killer,
+        inheritedCash,
+        `Inherited from eliminating ${player.name}`,
+      );
+    }
+
+    sfx.jobHooray();
+    addLog(
+      state,
+      `ELIMINATED: ${player.name} — ${reason}.`,
+      'alert',
+    );
+    addLog(
+      state,
+      `🏴‍☠️ TAKEOVER! ${killer.name} inherited $${inheritedCash.toLocaleString()} and ${inheritedPiecesCount} remaining piece${inheritedPiecesCount === 1 ? '' : 's'} from ${player.name} (now ${killer.name}'s color)!`,
+      'gain',
+    );
+    return {
+      victimName: shortPlayerName(player),
+      inheritedCash,
+      inheritedPiecesCount,
+    };
+  }
+
+  state.pieces = state.pieces.filter((pc) => pc.ownerId !== player.id);
   addLog(state, `ELIMINATED: ${player.name} — ${reason}.`, 'alert');
+  return null;
 }
 
 export function checkPlayerEliminationAfterPieceLoss(
@@ -287,17 +345,21 @@ export function checkPlayerEliminationAfterPieceLoss(
   player: Player,
   lostRole: string,
   cause: string,
-) {
+  options?: { killerPlayerId?: number },
+): TakeoverSummary | null {
   const remaining = playerPieces(state, player.id);
   const hasBoss = remaining.some((pc) => pc.role === 'Pimp' || pc.role === 'Kingpin');
   if (!hasBoss) {
     const label = lostRole === 'Kingpin' ? 'Kingpin' : 'Pimp';
-    eliminatePlayer(state, player, `Lost last ${label} (${cause})`);
+    const takeover = eliminatePlayer(state, player, `Lost last ${label} (${cause})`, options);
     if (!player.isCpu) checkWinner(state);
+    return takeover;
   } else if (remaining.length === 0) {
-    eliminatePlayer(state, player, `Lost all crew pieces (${cause})`);
+    const takeover = eliminatePlayer(state, player, `Lost all crew pieces (${cause})`, options);
     if (!player.isCpu) checkWinner(state);
+    return takeover;
   }
+  return null;
 }
 
 export function applyCashDelta(
@@ -327,6 +389,72 @@ export function applyCashDelta(
     if (!player.isCpu) checkWinner(state);
   }
   return delta;
+}
+
+export function applyTurfEarningsCut(
+  state: GameState,
+  earner: Player,
+  side: Side,
+  earnedAmount: number,
+  sourceLabel: string,
+): { turfOwner: Player; cutAmount: number } | null {
+  if (earnedAmount <= 0 || earner.eliminated) return null;
+  const cut = computeTurfEarningsCut(side, earner.id, earnedAmount, state.pieces, state.players);
+  if (!cut) return null;
+
+  const ownerName = shortPlayerName(cut.turfOwner);
+  const earnerName = shortPlayerName(earner);
+  applyCashDelta(
+    state,
+    earner,
+    -cut.cutAmount,
+    `15% Turf Cut on ${side} → ${ownerName} (${sourceLabel})`,
+  );
+  applyCashDelta(
+    state,
+    cut.turfOwner,
+    cut.cutAmount,
+    `15% Turf Cut on ${side} from ${earnerName} (${sourceLabel})`,
+  );
+  addLog(
+    state,
+    `👑 TURF CUT: ${ownerName} took 15% ($${cut.cutAmount.toLocaleString()}) of ${earnerName}'s $${earnedAmount.toLocaleString()} earnings on ${side} (${sourceLabel}).`,
+    'alert',
+  );
+  return { turfOwner: cut.turfOwner, cutAmount: cut.cutAmount };
+}
+
+export function applyTurfTakeoverTransfer(
+  state: GameState,
+  prevOwnerId: number,
+  newOwnerId: number,
+  side: Side,
+): number {
+  const prevOwner = state.players[prevOwnerId];
+  const newOwner = state.players[newOwnerId];
+  if (
+    !prevOwner ||
+    prevOwner.eliminated ||
+    !newOwner ||
+    newOwner.eliminated ||
+    prevOwner.id === newOwner.id
+  ) {
+    return 0;
+  }
+
+  const amount = TURF_TOLL_RATES[side];
+  const prevName = shortPlayerName(prevOwner);
+  const newName = shortPlayerName(newOwner);
+
+  applyCashDelta(state, prevOwner, -amount, `Turf Takeover Tax on ${side} → ${newName}`);
+  applyCashDelta(state, newOwner, amount, `Turf Takeover Tax on ${side} from ${prevName}`);
+  addLog(
+    state,
+    `👑 TURF TAKEOVER: ${newName} took ${side} Side from ${prevName} — ${prevName} paid $${amount.toLocaleString()}!`,
+    'gain',
+  );
+  checkWinner(state);
+  return amount;
 }
 
 export function checkWinner(state: GameState): boolean {
@@ -430,6 +558,30 @@ export function hasAnyCarMoveForPlayer(state: GameState, playerId: number): bool
   const player = state.players[playerId];
   if (!player || player.eliminated || !player.hasCar) return false;
   return playerPieces(state, playerId).some((pc) => getCarDestinations(state, pc).length > 0);
+}
+
+/**
+ * When a player books the $250 Taxi Ride before drawing a card, after drawing
+ * they may ride that booked piece to the drawn coordinate on ANY open side of the board
+ * (max 2/2 occupancy). Taking the taxi ends the turn immediately without triggering the square.
+ */
+export function getTaxiDestinations(state: GameState, piece: Piece | undefined | null): MoveDest[] {
+  if (!state.drawnCard || !piece) return [];
+  const card = state.drawnCard;
+  const owner = state.players[piece.ownerId];
+  if (!owner || owner.eliminated) return [];
+
+  const dests: MoveDest[] = [];
+  for (const side of SIDES) {
+    if (side === piece.side && card === piece.coord) continue;
+    if (piecesAt(state, side, card).length >= 2) continue;
+    dests.push({ side, coord: card, moveType: 'taxi_ride' });
+  }
+  return dests;
+}
+
+export function hasAnyTaxiMoveForPiece(state: GameState, piece: Piece | undefined | null): boolean {
+  return getTaxiDestinations(state, piece).length > 0;
 }
 
 export function createInitialGameFromDraft(
@@ -599,9 +751,43 @@ export function ensureValidSelection(state: GameState) {
 export function advanceToNextTurn(state: GameState) {
   if (checkWinner(state)) return;
 
-  const payoutEvents: PeriodicPayoutEvent[] = [];
-  const p = currentPlayer(state);
-  if (!p.eliminated) {
+  // Clear any stale payouts from the turn that just finished.
+  state.pendingJobPayouts = null;
+
+  const advancePointer = () => {
+    let guard = 0;
+    do {
+      state.turnIndex = (state.turnIndex + 1) % state.players.length;
+      if (state.turnIndex === 0) state.turn++;
+      guard++;
+    } while (currentPlayer(state).eliminated && guard <= state.players.length + 2);
+  };
+
+  advancePointer();
+  if (checkWinner(state)) return;
+
+  // Handle skip-turn players
+  let skipGuard = 0;
+  while (currentPlayer(state).skipNextTurn && skipGuard < state.players.length) {
+    const sp = currentPlayer(state);
+    sp.skipNextTurn = false;
+    sp.turnsTaken++;
+    addLog(state, `${sp.name} skips this turn (hospital / meeting / kidnap).`, 'alert');
+    advancePointer();
+    skipGuard++;
+  }
+
+  // Pay periodic jobs at the BEGINNING of the active player's turn (not after it ends).
+  let elimGuard = 0;
+  while (!checkWinner(state) && elimGuard < state.players.length) {
+    const p = currentPlayer(state);
+    if (p.eliminated) {
+      advancePointer();
+      elimGuard++;
+      continue;
+    }
+
+    const payoutEvents: PeriodicPayoutEvent[] = [];
     deduplicateJobsForPlayer(p);
     for (const side of SIDES) {
       const jobs = p.sideJobs[side];
@@ -616,6 +802,8 @@ export function advanceToNextTurn(state: GameState) {
             : 'Crew Member';
           applyCashDelta(state, p, j.val, `Periodic job (${side}): ${j.label}`);
           if (j.val > 0) {
+            const turfCut = applyTurfEarningsCut(state, p, side, j.val, j.label);
+            const netPaid = j.val - (turfCut?.cutAmount ?? 0);
             payoutEvents.push({
               playerId: p.id,
               playerName: shortPlayerName(p),
@@ -626,40 +814,34 @@ export function advanceToNextTurn(state: GameState) {
               role,
               side,
               jobLabel: j.label,
-              amount: j.val,
+              amount: netPaid,
               newCash: p.cash,
+              ...(turfCut
+                ? {
+                    turfCut: {
+                      ownerId: turfCut.turfOwner.id,
+                      ownerName: shortPlayerName(turfCut.turfOwner),
+                      ownerColor: turfCut.turfOwner.color,
+                      cutAmount: turfCut.cutAmount,
+                    },
+                  }
+                : {}),
             });
           }
           j.counter = j.interval || GAME_CONFIG.DEFAULT_JOB_INTERVAL;
         }
       }
     }
-  }
 
-  if (checkWinner(state)) return;
-  state.pendingJobPayouts = payoutEvents.length > 0 ? payoutEvents : null;
+    state.pendingJobPayouts = payoutEvents.length > 0 ? payoutEvents : null;
 
-  let guard = 0;
-  do {
-    state.turnIndex = (state.turnIndex + 1) % state.players.length;
-    if (state.turnIndex === 0) state.turn++;
-    guard++;
-  } while (currentPlayer(state).eliminated && guard <= state.players.length + 2);
-
-  if (checkWinner(state)) return;
-
-  // Handle skip-turn players
-  let skipGuard = 0;
-  while (currentPlayer(state).skipNextTurn && skipGuard < state.players.length) {
-    const sp = currentPlayer(state);
-    sp.skipNextTurn = false;
-    sp.turnsTaken++;
-    addLog(state, `${sp.name} skips this turn (hospital / meeting / kidnap).`, 'alert');
-    do {
-      state.turnIndex = (state.turnIndex + 1) % state.players.length;
-      if (state.turnIndex === 0) state.turn++;
-    } while (currentPlayer(state).eliminated);
-    skipGuard++;
+    if (checkWinner(state)) return;
+    if (p.eliminated) {
+      advancePointer();
+      elimGuard++;
+      continue;
+    }
+    break;
   }
 
   // Round is only over after all 64 cards in the deck are gone
@@ -673,6 +855,7 @@ export function advanceToNextTurn(state: GameState) {
   state.phase = 'NEED_DRAW';
   state.drawnCard = null;
   state.pendingMystery = null;
+  state.activeTaxiPieceId = null;
   ensureValidSelection(state);
 }
 
@@ -814,56 +997,157 @@ export function upgradePieceForPlayer(state: GameState, playerId: number, pieceI
   return true;
 }
 
-export function buyGunForPiece(state: GameState, playerId: number, pieceId: number): boolean {
+export interface SquadArmory {
+  hasGun: boolean;
+  hasAk47: boolean;
+  hasAnyWeapon: boolean;
+  bullets: number;
+}
+
+/**
+ * Returns the collective weapon & bullet inventory shared by ALL Pimps and Kingpins
+ * in a player's squad (also folding in any legacy per-piece weapons from old saves).
+ */
+export function getSquadArmory(
+  state: GameState,
+  player: Player | undefined | null,
+): SquadArmory {
+  if (!player) {
+    return { hasGun: false, hasAk47: false, hasAnyWeapon: false, bullets: 0 };
+  }
+  let hasGun = Boolean(player.hasGun);
+  let hasAk47 = Boolean(player.hasAk47);
+  let bullets = player.bullets ?? 0;
+  for (const pc of state.pieces) {
+    if (pc.ownerId !== player.id) continue;
+    if (pc.hasGun) hasGun = true;
+    if (pc.hasAk47) hasAk47 = true;
+    if ((pc.bullets ?? 0) > 0) bullets += pc.bullets ?? 0;
+  }
+  return {
+    hasGun,
+    hasAk47,
+    hasAnyWeapon: hasGun || hasAk47,
+    bullets,
+  };
+}
+
+/**
+ * Migrates any legacy per-piece guns/bullets into the player's collective squad armory.
+ */
+export function syncLegacySquadArmory(state: GameState, player: Player | undefined | null): void {
+  if (!player) return;
+  let moved = false;
+  let bullets = player.bullets ?? 0;
+  for (const pc of state.pieces) {
+    if (pc.ownerId !== player.id) continue;
+    if (pc.hasGun) {
+      player.hasGun = true;
+      pc.hasGun = undefined;
+      moved = true;
+    }
+    if (pc.hasAk47) {
+      player.hasAk47 = true;
+      pc.hasAk47 = undefined;
+      moved = true;
+    }
+    if ((pc.bullets ?? 0) > 0) {
+      bullets += pc.bullets ?? 0;
+      pc.bullets = undefined;
+      moved = true;
+    }
+  }
+  if (moved) {
+    player.bullets = bullets;
+  }
+}
+
+export function buyGunForPlayer(state: GameState, playerId: number): boolean {
   if (state.phase !== 'NEED_DRAW') return false;
   const player = state.players[playerId];
-  const piece = state.pieces.find((pc) => pc.id === pieceId && pc.ownerId === playerId);
-  if (!player || player.eliminated || !piece) return false;
-  if (piece.role !== 'Pimp' && piece.role !== 'Kingpin') return false;
-  if (piece.hasGun) return false;
-  const cost = getGunCost(piece.side);
+  if (!player || player.eliminated) return false;
+  syncLegacySquadArmory(state, player);
+  if (player.hasGun) return false;
+  const cost = getGunCost('North');
   if (player.cash < cost) return false;
 
   applyCashDelta(
     state,
     player,
     -cost,
-    `Bought Gun for ${ROLE_META[piece.role].label} on ${piece.side} Side`,
+    'Bought Squad Gun (shared by Pimps, BGs, BBs & Kingpins)',
   );
-  piece.hasGun = true;
-  piece.bullets = piece.bullets ?? 0;
+  player.hasGun = true;
+  player.bullets = player.bullets ?? 0;
   sfx.upgrade();
   addLog(
     state,
-    `${player.name} armed their ${ROLE_META[piece.role].label} on ${piece.side} Side with a gun ($${cost.toLocaleString()})!`,
+    `${player.name} bought a Squad Gun ($${cost.toLocaleString()}) — shared by Pimps, BGs, BBs & Kingpins (H.I.T.s & Hoes cannot use guns)!`,
     'gain',
   );
   return true;
 }
 
-export function buyBulletForPiece(state: GameState, playerId: number, pieceId: number): boolean {
+export function buyAk47ForPlayer(state: GameState, playerId: number): boolean {
   if (state.phase !== 'NEED_DRAW') return false;
   const player = state.players[playerId];
-  const piece = state.pieces.find((pc) => pc.id === pieceId && pc.ownerId === playerId);
-  if (!player || player.eliminated || !piece) return false;
-  if (piece.role !== 'Pimp' && piece.role !== 'Kingpin') return false;
-  if (!piece.hasGun) return false;
+  if (!player || player.eliminated) return false;
+  syncLegacySquadArmory(state, player);
+  if (player.hasAk47) return false;
+  const cost = GAME_CONFIG.AK47_COST;
+  if (player.cash < cost) return false;
+
+  applyCashDelta(
+    state,
+    player,
+    -cost,
+    'Bought Squad AK-47 (shared by Pimps, BGs, BBs & Kingpins)',
+  );
+  player.hasAk47 = true;
+  player.bullets = player.bullets ?? 0;
+  sfx.upgrade();
+  addLog(
+    state,
+    `${player.name} bought a Squad AK-47 ($${cost.toLocaleString()}) — shared by Pimps, BGs, BBs & Kingpins (up to ${GAME_CONFIG.AK47_MAX_TARGETS} different targets per turn; H.I.T.s & Hoes cannot use guns)!`,
+    'gain',
+  );
+  return true;
+}
+
+export function buyBulletForPlayer(state: GameState, playerId: number): boolean {
+  if (state.phase !== 'NEED_DRAW') return false;
+  const player = state.players[playerId];
+  if (!player || player.eliminated) return false;
+  syncLegacySquadArmory(state, player);
+  if (!player.hasGun && !player.hasAk47) return false;
   if (player.cash < GAME_CONFIG.BULLET_COST) return false;
 
   applyCashDelta(
     state,
     player,
     -GAME_CONFIG.BULLET_COST,
-    `Bought Bullet for ${ROLE_META[piece.role].label} on ${piece.side} Side`,
+    'Bought Bullet for Squad Armory',
   );
-  piece.bullets = (piece.bullets ?? 0) + 1;
+  player.bullets = (player.bullets ?? 0) + 1;
   sfx.upgrade();
   addLog(
     state,
-    `${player.name} loaded a $${GAME_CONFIG.BULLET_COST.toLocaleString()} bullet into their ${ROLE_META[piece.role].label} on ${piece.side} Side (${piece.bullets} loaded).`,
+    `${player.name} loaded a $${GAME_CONFIG.BULLET_COST.toLocaleString()} bullet into their Squad Armory (${player.bullets} collective bullet${player.bullets === 1 ? '' : 's'}).`,
     'gain',
   );
   return true;
+}
+
+export function buyGunForPiece(state: GameState, playerId: number, _pieceId: number): boolean {
+  return buyGunForPlayer(state, playerId);
+}
+
+export function buyAk47ForPiece(state: GameState, playerId: number, _pieceId: number): boolean {
+  return buyAk47ForPlayer(state, playerId);
+}
+
+export function buyBulletForPiece(state: GameState, playerId: number, _pieceId: number): boolean {
+  return buyBulletForPlayer(state, playerId);
 }
 
 export function getShootableTargetsForPiece(
@@ -871,17 +1155,19 @@ export function getShootableTargetsForPiece(
   playerId: number,
   shooterPieceId: number,
 ): Piece[] {
+  const player = state.players[playerId];
   const shooter = state.pieces.find((pc) => pc.id === shooterPieceId && pc.ownerId === playerId);
-  if (!shooter || !shooter.hasGun) return [];
-  if (shooter.role !== 'Pimp' && shooter.role !== 'Kingpin') return [];
+  if (!shooter || !getSquadArmory(state, player).hasAnyWeapon) return [];
+  if (!canRoleUseGun(shooter.role)) return [];
   return state.pieces.filter(
     (pc) => pc.ownerId !== playerId && pc.side === shooter.side && SHOOTABLE.has(pc.role),
   );
 }
 
 /**
- * Shoot a rival piece strictly on the SAME side as the armed Pimp/Kingpin.
- * Uses 1 loaded bullet if available, otherwise buys a $700 bullet on the spot.
+ * Shoot a rival piece strictly on the SAME side as ANY Pimp, BG, BB, or Kingpin when the squad owns a weapon.
+ * H.I.T.s and Hoes cannot use a gun.
+ * Uses 1 collective squad bullet if available, otherwise buys a $700 bullet on the spot.
  * Strictly 1 shot per turn: immediately ends the shooter's turn with NO card draw.
  */
 export function buyBulletAndShootTarget(
@@ -896,10 +1182,13 @@ export function buyBulletAndShootTarget(
   const shooter = state.pieces.find((pc) => pc.id === shooterPieceId && pc.ownerId === playerId);
   const target = state.pieces.find((pc) => pc.id === targetPieceId && pc.ownerId !== playerId);
   if (!player || player.eliminated || !shooter || !target) return false;
-  if ((shooter.role !== 'Pimp' && shooter.role !== 'Kingpin') || !shooter.hasGun) return false;
+  syncLegacySquadArmory(state, player);
+  if (!canRoleUseGun(shooter.role) || (!player.hasGun && !player.hasAk47)) {
+    return false;
+  }
   if (target.side !== shooter.side || !SHOOTABLE.has(target.role)) return false;
 
-  const hasLoadedBullet = (shooter.bullets ?? 0) > 0;
+  const hasLoadedBullet = (player.bullets ?? 0) > 0;
   if (!hasLoadedBullet && player.cash < GAME_CONFIG.BULLET_COST) return false;
 
   const targetOwner = state.players[target.ownerId];
@@ -910,7 +1199,7 @@ export function buyBulletAndShootTarget(
   const targetName = getPieceDisplayName(target, targetRoleLabel);
 
   if (hasLoadedBullet) {
-    shooter.bullets = (shooter.bullets ?? 1) - 1;
+    player.bullets = (player.bullets ?? 1) - 1;
   } else {
     applyCashDelta(
       state,
@@ -932,6 +1221,7 @@ export function buyBulletAndShootTarget(
   );
 
   const killed = target.shots >= GAME_CONFIG.MAX_SHOTS;
+  let takeover: TakeoverSummary | null = null;
   if (killed) {
     clearNegativeTraitsForPiece(state, targetOwner, target, 'shot by rival gun');
     clearAllJobsForPiece(state, target.id);
@@ -941,19 +1231,363 @@ export function buyBulletAndShootTarget(
       `${targetOwner.name}'s ${targetName} (${targetRoleLabel}) was killed!`,
       'alert',
     );
-    checkPlayerEliminationAfterPieceLoss(state, targetOwner, target.role, 'shot off the board');
+    takeover = checkPlayerEliminationAfterPieceLoss(
+      state,
+      targetOwner,
+      target.role,
+      'shot off the board',
+      { killerPlayerId: player.id },
+    );
   }
 
   player.turnsTaken++;
+  const takeoverText = takeover
+    ? ` · 🏴‍☠️ Inherited $${takeover.inheritedCash.toLocaleString()} + ${takeover.inheritedPiecesCount} piece${takeover.inheritedPiecesCount === 1 ? '' : 's'}!`
+    : '';
   state.lastOutcomeBanner = {
     side: target.side,
     coord: target.coord,
     role: target.role,
     label: killed
-      ? `🔫 Killed ${shortPlayerName(targetOwner)}'s ${targetName} on ${shooter.side} Side — turn ended`
+      ? `🔫 Killed ${shortPlayerName(targetOwner)}'s ${targetName} on ${shooter.side} Side${takeoverText} — turn ended`
       : `🔫 Shot ${shortPlayerName(targetOwner)}'s ${targetName} (${target.shots}/${GAME_CONFIG.MAX_SHOTS}) on ${shooter.side} Side — turn ended`,
     playerName: player.name,
-    tone: 'alert',
+    tone: takeover ? 'gain' : 'alert',
+  };
+
+  if (!checkWinner(state)) {
+    advanceToNextTurn(state);
+  }
+  return true;
+}
+
+/**
+ * Shoot 1 to 3 DISTINCT rival pieces strictly on the SAME side using an AK-47 (or 1 target with a standard gun).
+ * Enforces that the same target CANNOT be shot more than once during the same turn.
+ * Uses loaded bullets first, then buys $700 bullets on the spot for any remaining shots.
+ * Immediately ends the shooter's turn with NO card draw.
+ */
+export function buyBulletAndShootTargets(
+  state: GameState,
+  playerId: number,
+  shooterPieceId: number,
+  targetPieceIds: number[],
+  opts: { silentSfx?: boolean } = {},
+): boolean {
+  if (state.phase !== 'NEED_DRAW') return false;
+  const player = state.players[playerId];
+  const shooter = state.pieces.find((pc) => pc.id === shooterPieceId && pc.ownerId === playerId);
+  if (!player || player.eliminated || !shooter) return false;
+  syncLegacySquadArmory(state, player);
+  if (!canRoleUseGun(shooter.role) || (!player.hasGun && !player.hasAk47)) {
+    return false;
+  }
+
+  const uniqueIds = Array.from(new Set(targetPieceIds));
+  if (uniqueIds.length === 0) return false;
+  const maxTargets = player.hasAk47 ? GAME_CONFIG.AK47_MAX_TARGETS : 1;
+  if (uniqueIds.length > maxTargets) return false;
+
+  const targets: Piece[] = [];
+  for (const tid of uniqueIds) {
+    const t = state.pieces.find((pc) => pc.id === tid && pc.ownerId !== playerId);
+    if (!t || t.side !== shooter.side || !SHOOTABLE.has(t.role)) return false;
+    const owner = state.players[t.ownerId];
+    if (!owner || owner.eliminated) return false;
+    targets.push(t);
+  }
+
+  const loadedBullets = player.bullets ?? 0;
+  const bulletsToBuy = Math.max(0, targets.length - loadedBullets);
+  const cashNeeded = bulletsToBuy * GAME_CONFIG.BULLET_COST;
+  if (player.cash < cashNeeded) return false;
+
+  const shooterRoleLabel = ROLE_META[shooter.role].label;
+  let bulletsRemaining = loadedBullets;
+  const killedNames: string[] = [];
+  const hitNames: string[] = [];
+  const takeovers: TakeoverSummary[] = [];
+
+  for (const target of targets) {
+    const liveTarget = state.pieces.find((pc) => pc.id === target.id);
+    if (!liveTarget) continue;
+    const targetOwner = state.players[liveTarget.ownerId];
+    if (!targetOwner || targetOwner.eliminated) continue;
+
+    const targetRoleLabel = ROLE_META[liveTarget.role].label;
+    const targetName = getPieceDisplayName(liveTarget, targetRoleLabel);
+
+    if (bulletsRemaining > 0) {
+      bulletsRemaining -= 1;
+      player.bullets = bulletsRemaining;
+    } else {
+      applyCashDelta(
+        state,
+        player,
+        -GAME_CONFIG.BULLET_COST,
+        `Bought bullet & shot ${targetOwner.name}'s ${targetRoleLabel} on ${shooter.side} Side`,
+      );
+    }
+
+    liveTarget.shots = (liveTarget.shots || 0) + 1;
+    if (!opts.silentSfx) {
+      sfx.shot();
+    }
+
+    const killed = liveTarget.shots >= GAME_CONFIG.MAX_SHOTS;
+    if (killed) {
+      killedNames.push(`${shortPlayerName(targetOwner)}'s ${targetName}`);
+      clearNegativeTraitsForPiece(state, targetOwner, liveTarget, 'shot by rival AK-47');
+      clearAllJobsForPiece(state, liveTarget.id);
+      state.pieces = state.pieces.filter((x) => x.id !== liveTarget.id);
+      addLog(
+        state,
+        `${player.name}'s ${player.hasAk47 ? 'AK-47' : shooterRoleLabel} KILLED ${targetOwner.name}'s ${targetName} (${targetRoleLabel}) on ${shooter.side} Side!`,
+        'alert',
+      );
+      const t = checkPlayerEliminationAfterPieceLoss(
+        state,
+        targetOwner,
+        liveTarget.role,
+        'shot off the board',
+        { killerPlayerId: player.id },
+      );
+      if (t) takeovers.push(t);
+    } else {
+      hitNames.push(`${shortPlayerName(targetOwner)}'s ${targetName} (${liveTarget.shots}/${GAME_CONFIG.MAX_SHOTS})`);
+      addLog(
+        state,
+        `${player.name}'s ${player.hasAk47 ? 'AK-47' : shooterRoleLabel} shot ${targetOwner.name}'s ${targetName} on ${shooter.side} Side (${liveTarget.shots}/${GAME_CONFIG.MAX_SHOTS})!`,
+        'alert',
+      );
+    }
+  }
+
+  addLog(
+    state,
+    `${player.name}'s ${player.hasAk47 ? 'AK-47 burst' : 'shot'} hit ${targets.length} rival${targets.length === 1 ? '' : 's'} on ${shooter.side} Side — turn ended (no card draw)!`,
+    'alert',
+  );
+
+  player.turnsTaken++;
+  const summaryParts: string[] = [];
+  if (killedNames.length > 0) summaryParts.push(`Killed ${killedNames.join(', ')}`);
+  if (hitNames.length > 0) summaryParts.push(`Hit ${hitNames.join(', ')}`);
+  if (takeovers.length > 0) {
+    const totalCash = takeovers.reduce((s, t) => s + t.inheritedCash, 0);
+    const totalPcs = takeovers.reduce((s, t) => s + t.inheritedPiecesCount, 0);
+    summaryParts.push(
+      `🏴‍☠️ Inherited $${totalCash.toLocaleString()} + ${totalPcs} piece${totalPcs === 1 ? '' : 's'}!`,
+    );
+  }
+  const lastTarget = targets[targets.length - 1];
+  state.lastOutcomeBanner = {
+    side: lastTarget.side,
+    coord: lastTarget.coord,
+    role: lastTarget.role,
+    label: `🔥 ${player.hasAk47 ? 'AK-47 Burst' : 'Shot'}: ${summaryParts.join(' · ')} — turn ended`,
+    playerName: player.name,
+    tone: takeovers.length > 0 ? 'gain' : 'alert',
+  };
+
+  if (!checkWinner(state)) {
+    advanceToNextTurn(state);
+  }
+  return true;
+}
+
+export function getDriveByTargetsOnSide(
+  state: GameState,
+  playerId: number,
+  targetSide: Side,
+): Piece[] {
+  const isOnTargetSide = state.pieces.some(
+    (pc) => pc.ownerId === playerId && pc.side === targetSide,
+  );
+  if (isOnTargetSide) return [];
+  return state.pieces.filter((pc) => {
+    if (pc.ownerId === playerId || pc.side !== targetSide || !SHOOTABLE.has(pc.role)) return false;
+    const owner = state.players[pc.ownerId];
+    return Boolean(owner && !owner.eliminated);
+  });
+}
+
+export function getDriveByEligibleSides(state: GameState, playerId: number): Side[] {
+  return SIDES.filter(
+    (s) => getDriveByTargetsOnSide(state, playerId, s).length >= GAME_CONFIG.AK47_MAX_TARGETS,
+  );
+}
+
+export function getDriveByAvailability(state: GameState, playerId: number) {
+  const player = state.players[playerId];
+  const armory = getSquadArmory(state, player);
+  const bosses = player
+    ? state.pieces.filter((pc) => pc.ownerId === playerId && canRoleUseGun(pc.role))
+    : [];
+  const otherSides = SIDES.filter(
+    (s) => !state.pieces.some((pc) => pc.ownerId === playerId && pc.side === s),
+  );
+  const eligibleSides = otherSides.filter(
+    (s) => getDriveByTargetsOnSide(state, playerId, s).length >= GAME_CONFIG.AK47_MAX_TARGETS,
+  );
+  const neededBullets = GAME_CONFIG.AK47_MAX_TARGETS;
+
+  let reason: string | null = null;
+  if (state.phase !== 'NEED_DRAW') {
+    reason = 'Before Draw Only';
+  } else if (!player || player.eliminated) {
+    reason = 'Unavailable';
+  } else if (bosses.length === 0) {
+    reason = 'Need Pimp, BG, BB, or Kingpin';
+  } else if (!armory.hasAk47) {
+    reason = 'Need Squad AK-47 ($6,000)';
+  } else if (armory.bullets < neededBullets) {
+    reason = `Need ${neededBullets}+ Bullets (${armory.bullets}/${neededBullets})`;
+  } else if (player.cash < GAME_CONFIG.DRIVE_BY_COST) {
+    reason = `Need $${GAME_CONFIG.DRIVE_BY_COST.toLocaleString()}`;
+  } else if (otherSides.length === 0) {
+    reason = 'You Have Pieces on Every Side';
+  } else if (eligibleSides.length === 0) {
+    reason = `Need ${neededBullets} Shootable Enemies on Another Side`;
+  }
+
+  return {
+    canDriveBy: reason === null,
+    reason,
+    armory,
+    bosses,
+    otherSides,
+    eligibleSides,
+  };
+}
+
+/**
+ * Drive-By system:
+ * - Only available BEFORE drawing a card (`NEED_DRAW`).
+ * - Requires owning the Squad AK-47, having at least 3 collective bullets in inventory, AND paying $1,500.
+ * - Must target a side where the player currently has NO pieces AND there are at least 3 shootable enemies.
+ * - Must pick exactly 3 DIFFERENT shootable enemies (cannot shoot the same target twice).
+ * - Deducts $1,500 + 3 shared bullets and immediately ends the turn (no card draw).
+ */
+export function executeDriveByForPlayer(
+  state: GameState,
+  playerId: number,
+  shooterPieceId: number,
+  targetSide: Side,
+  targetPieceIds: number[],
+  opts: { silentSfx?: boolean } = {},
+): boolean {
+  if (state.phase !== 'NEED_DRAW') return false;
+  const player = state.players[playerId];
+  const shooter = state.pieces.find((pc) => pc.id === shooterPieceId && pc.ownerId === playerId);
+  if (!player || player.eliminated || !shooter) return false;
+  syncLegacySquadArmory(state, player);
+  if (!canRoleUseGun(shooter.role) || !player.hasAk47) {
+    return false;
+  }
+
+  const requiredBullets = GAME_CONFIG.AK47_MAX_TARGETS;
+  if ((player.bullets ?? 0) < requiredBullets) return false;
+  if (player.cash < GAME_CONFIG.DRIVE_BY_COST) return false;
+
+  // Must be another side you are NOT currently on
+  const isOnTargetSide = state.pieces.some(
+    (pc) => pc.ownerId === playerId && pc.side === targetSide,
+  );
+  if (isOnTargetSide) return false;
+
+  const uniqueIds = Array.from(new Set(targetPieceIds));
+  if (uniqueIds.length !== requiredBullets) return false;
+
+  const targets: Piece[] = [];
+  for (const tid of uniqueIds) {
+    const t = state.pieces.find((pc) => pc.id === tid && pc.ownerId !== playerId);
+    if (!t || t.side !== targetSide || !SHOOTABLE.has(t.role)) return false;
+    const owner = state.players[t.ownerId];
+    if (!owner || owner.eliminated) return false;
+    targets.push(t);
+  }
+
+  applyCashDelta(
+    state,
+    player,
+    -GAME_CONFIG.DRIVE_BY_COST,
+    `AK-47 Drive-By on ${targetSide} Side ($${GAME_CONFIG.DRIVE_BY_COST.toLocaleString()})`,
+  );
+  player.bullets = (player.bullets ?? requiredBullets) - requiredBullets;
+  const shooterRoleLabel = ROLE_META[shooter.role].label;
+  const shooterDisplay = getPieceDisplayName(shooter, shooterRoleLabel);
+  const killedNames: string[] = [];
+  const hitNames: string[] = [];
+  const takeovers: TakeoverSummary[] = [];
+
+  for (const target of targets) {
+    const liveTarget = state.pieces.find((pc) => pc.id === target.id);
+    if (!liveTarget) continue;
+    const targetOwner = state.players[liveTarget.ownerId];
+    if (!targetOwner || targetOwner.eliminated) continue;
+
+    const targetRoleLabel = ROLE_META[liveTarget.role].label;
+    const targetName = getPieceDisplayName(liveTarget, targetRoleLabel);
+
+    liveTarget.shots = (liveTarget.shots || 0) + 1;
+    if (!opts.silentSfx) {
+      sfx.shot();
+    }
+
+    const killed = liveTarget.shots >= GAME_CONFIG.MAX_SHOTS;
+    if (killed) {
+      killedNames.push(`${shortPlayerName(targetOwner)}'s ${targetName}`);
+      clearNegativeTraitsForPiece(state, targetOwner, liveTarget, 'shot in AK-47 drive-by');
+      clearAllJobsForPiece(state, liveTarget.id);
+      state.pieces = state.pieces.filter((x) => x.id !== liveTarget.id);
+      addLog(
+        state,
+        `🚗🔥 ${player.name}'s ${shooterDisplay} did a DRIVE-BY on ${targetSide} Side and KILLED ${targetOwner.name}'s ${targetName} (${targetRoleLabel})!`,
+        'alert',
+      );
+      const t = checkPlayerEliminationAfterPieceLoss(
+        state,
+        targetOwner,
+        liveTarget.role,
+        'shot off the board',
+        { killerPlayerId: player.id },
+      );
+      if (t) takeovers.push(t);
+    } else {
+      hitNames.push(`${shortPlayerName(targetOwner)}'s ${targetName} (${liveTarget.shots}/${GAME_CONFIG.MAX_SHOTS})`);
+      addLog(
+        state,
+        `🚗🔥 ${player.name}'s ${shooterDisplay} shot ${targetOwner.name}'s ${targetName} in a DRIVE-BY on ${targetSide} Side (${liveTarget.shots}/${GAME_CONFIG.MAX_SHOTS})!`,
+        'alert',
+      );
+    }
+  }
+
+  addLog(
+    state,
+    `🚗💨 ${player.name}'s ${shooterDisplay} skirted off back to ${shooter.side} ${shooter.coord} laughing after blasting 3 rivals on ${targetSide} Side — turn ended!`,
+    'alert',
+  );
+
+  player.turnsTaken++;
+  const summaryParts: string[] = [];
+  if (killedNames.length > 0) summaryParts.push(`Killed ${killedNames.join(', ')}`);
+  if (hitNames.length > 0) summaryParts.push(`Hit ${hitNames.join(', ')}`);
+  if (takeovers.length > 0) {
+    const totalCash = takeovers.reduce((s, t) => s + t.inheritedCash, 0);
+    const totalPcs = takeovers.reduce((s, t) => s + t.inheritedPiecesCount, 0);
+    summaryParts.push(
+      `🏴‍☠️ Inherited $${totalCash.toLocaleString()} + ${totalPcs} piece${totalPcs === 1 ? '' : 's'}!`,
+    );
+  }
+  state.lastOutcomeBanner = {
+    side: targetSide,
+    coord: targets[targets.length - 1].coord,
+    role: targets[targets.length - 1].role,
+    label: `🚗🔥 AK-47 Drive-By on ${targetSide}: ${summaryParts.join(' · ')} — skirted home laughing!`,
+    playerName: player.name,
+    tone: takeovers.length > 0 ? 'gain' : 'alert',
   };
 
   if (!checkWinner(state)) {
@@ -983,7 +1617,11 @@ export function buyCarForPlayer(
     player.carCustom = { ...carCustom };
   }
   sfx.upgrade();
-  addLog(state, `${player.name} bought a ${carTitle} for $10,000!`, 'gain');
+  addLog(
+    state,
+    `${player.name} bought a ${carTitle} for $${GAME_CONFIG.CAR_BUY_COST.toLocaleString()}!`,
+    'gain',
+  );
   return true;
 }
 
@@ -1001,6 +1639,65 @@ export function updateCarCustomForPlayer(
     `${player.name} customized their ${carCustom.carName?.trim() || 'Pimp Mobile'}.`,
     'neutral',
   );
+  return true;
+}
+
+export function bookTaxiRideForPlayer(
+  state: GameState,
+  playerId: number,
+  pieceId: number,
+): boolean {
+  if (state.phase !== 'NEED_DRAW') return false;
+  const player = state.players[playerId];
+  const piece = state.pieces.find((pc) => pc.id === pieceId && pc.ownerId === playerId);
+  if (!player || player.eliminated || !piece) return false;
+
+  const cost = GAME_CONFIG.TAXI_RIDE_COST;
+  // Already paid for this turn — let the player switch which piece gets in the taxi for free.
+  if (state.activeTaxiPieceId !== null && state.activeTaxiPieceId !== undefined) {
+    state.activeTaxiPieceId = piece.id;
+    state.selectedPieceId = piece.id;
+    const pieceName = getPieceDisplayName(piece, ROLE_META[piece.role].label);
+    sfx.carBoard();
+    addLog(
+      state,
+      `${shortPlayerName(player)} switched their booked taxi rider to ${pieceName} (${piece.side} ${piece.coord}).`,
+      'neutral',
+    );
+    return true;
+  }
+
+  if (player.cash < cost) return false;
+  const pieceName = getPieceDisplayName(piece, ROLE_META[piece.role].label);
+  applyCashDelta(
+    state,
+    player,
+    -cost,
+    `Taxi Ride booked for ${pieceName} ($${cost})`,
+  );
+  state.activeTaxiPieceId = piece.id;
+  state.selectedPieceId = piece.id;
+  sfx.carBoard();
+  addLog(
+    state,
+    `${shortPlayerName(player)} paid $${cost} to put ${pieceName} in a taxi — draw a card to pick any side!`,
+    'move',
+  );
+  return true;
+}
+
+export function cancelTaxiRideForPlayer(
+  state: GameState,
+  playerId: number,
+  reason = 'Cancelled pre-draw taxi ride',
+): boolean {
+  if (state.activeTaxiPieceId === null || state.activeTaxiPieceId === undefined) return false;
+  const player = state.players[playerId];
+  if (!player || player.eliminated) return false;
+  const cost = GAME_CONFIG.TAXI_RIDE_COST;
+  applyCashDelta(state, player, cost, `${reason} (+$${cost} refund)`);
+  state.activeTaxiPieceId = null;
+  addLog(state, `${shortPlayerName(player)} stepped out of the taxi ($${cost} refunded).`, 'neutral');
   return true;
 }
 
@@ -1027,48 +1724,88 @@ function maybeUpgradeAnyCrewForCpu(
   // Buy custom Pimp Mobile outright if flush with cash
   if (!player.hasCar && player.cash >= GAME_CONFIG.CAR_BUY_COST + 1000) {
     if (buyCarForPlayer(state, player.id)) {
-      events.push(`${who} bought their custom Pimp Mobile for $10,000!`);
+      events.push(
+        `${who} bought their custom Pimp Mobile for $${GAME_CONFIG.CAR_BUY_COST.toLocaleString()}!`,
+      );
       return events;
     }
   }
 
-  // Armed Pimp/Kingpin uses a loaded bullet or buys a $700 bullet & shoots 1 outsider on their side (ends turn, no draw)
-  const armedBoss = mine.find(
-    (pc) => (pc.role === 'Kingpin' || pc.role === 'Pimp') && pc.hasGun,
-  );
-  if (
-    armedBoss &&
-    ((armedBoss.bullets ?? 0) > 0 || player.cash >= GAME_CONFIG.BULLET_COST + 300)
-  ) {
-    const targets = getShootableTargetsForPiece(state, player.id, armedBoss.id);
-    if (targets.length > 0) {
+  // Any Pimp, BG, BB, or Kingpin on a side can fire using the squad's collective gun/AK-47 (H.I.T.s & Hoes cannot)
+  const armory = getSquadArmory(state, player);
+  if (armory.hasAnyWeapon) {
+    const bosses = mine.filter((pc) => canRoleUseGun(pc.role));
+    const armedBoss = bosses.find(
+      (pc) => getShootableTargetsForPiece(state, player.id, pc.id).length > 0,
+    );
+    if (armedBoss) {
+      const targets = getShootableTargetsForPiece(state, player.id, armedBoss.id);
       const priority: Record<string, number> = { Kingpin: 4, Pimp: 3, BB: 2, BG: 1 };
-      const bestTarget = [...targets].sort(
+      const ranked = [...targets].sort(
         (a, b) => (priority[b.role] ?? 0) - (priority[a.role] ?? 0) || b.shots - a.shots,
-      )[0];
-      const victimName = shortPlayerName(state.players[bestTarget.ownerId]);
-      const hadBullet = (armedBoss.bullets ?? 0) > 0;
-      if (
-        buyBulletAndShootTarget(state, player.id, armedBoss.id, bestTarget.id, {
-          silentSfx: opts.silentShotSfx,
-        })
-      ) {
-        events.push(
-          hadBullet
-            ? `${who} clicked Shoot Outsider and fired at ${victimName}'s ${ROLE_META[bestTarget.role].label} on ${armedBoss.side} Side (1 shot — turn ended, no card draw)!`
-            : `${who} bought a $700 bullet & shot ${victimName}'s ${ROLE_META[bestTarget.role].label} on ${armedBoss.side} Side (1 shot — turn ended, no card draw)!`,
+      );
+      if (armory.hasAk47) {
+        const loaded = armory.bullets;
+        const maxAffordableByCash = Math.floor(Math.max(0, player.cash - 200) / GAME_CONFIG.BULLET_COST);
+        const maxCanFire = Math.min(
+          GAME_CONFIG.AK47_MAX_TARGETS,
+          ranked.length,
+          loaded + maxAffordableByCash,
         );
-        return events;
+        if (maxCanFire > 0) {
+          const pickedTargets = ranked.slice(0, maxCanFire);
+          if (
+            buyBulletAndShootTargets(
+              state,
+              player.id,
+              armedBoss.id,
+              pickedTargets.map((t) => t.id),
+              { silentSfx: opts.silentShotSfx },
+            )
+          ) {
+            const names = pickedTargets
+              .map((t) => `${shortPlayerName(state.players[t.ownerId])}'s ${ROLE_META[t.role].label}`)
+              .join(', ');
+            events.push(
+              `${who} unloaded an AK-47 burst from ${ROLE_META[armedBoss.role].label} at ${pickedTargets.length} rival${pickedTargets.length === 1 ? '' : 's'} on ${armedBoss.side} Side (${names}) — turn ended!`,
+            );
+            return events;
+          }
+        }
+      } else if (armory.bullets > 0 || player.cash >= GAME_CONFIG.BULLET_COST + 300) {
+        const bestTarget = ranked[0];
+        const victimName = shortPlayerName(state.players[bestTarget.ownerId]);
+        const hadBullet = armory.bullets > 0;
+        if (
+          buyBulletAndShootTarget(state, player.id, armedBoss.id, bestTarget.id, {
+            silentSfx: opts.silentShotSfx,
+          })
+        ) {
+          events.push(
+            hadBullet
+              ? `${who} clicked Shoot Outsider and fired at ${victimName}'s ${ROLE_META[bestTarget.role].label} on ${armedBoss.side} Side (1 shot — turn ended, no card draw)!`
+              : `${who} bought a $700 bullet & shot ${victimName}'s ${ROLE_META[bestTarget.role].label} on ${armedBoss.side} Side (1 shot — turn ended, no card draw)!`,
+          );
+          return events;
+        }
       }
     }
   }
 
-  // Arm an unarmed Pimp/Kingpin if plenty of cash
-  const gunCost = getGunCost(side);
-  if (!anchor.hasGun && player.cash >= gunCost + 850) {
-    if (buyGunForPiece(state, player.id, anchor.id)) {
+  // Buy collective Squad AK-47 ($6,000) or Squad Gun ($3,000) if flush with cash
+  if (!armory.hasAk47 && player.cash >= GAME_CONFIG.AK47_COST + 1200) {
+    if (buyAk47ForPlayer(state, player.id)) {
       events.push(
-        `${who} bought a gun for their ${ROLE_META[anchor.role].label} on ${side} Side ($${gunCost.toLocaleString()})!`,
+        `${who} bought a Squad AK-47 ($${GAME_CONFIG.AK47_COST.toLocaleString()}) — shared by Pimps, BGs, BBs & Kingpins!`,
+      );
+      return events;
+    }
+  }
+  const gunCost = getGunCost(side);
+  if (!armory.hasGun && !armory.hasAk47 && player.cash >= gunCost + 850) {
+    if (buyGunForPlayer(state, player.id)) {
+      events.push(
+        `${who} bought a Squad Gun ($${gunCost.toLocaleString()}) — shared by Pimps, BGs, BBs & Kingpins!`,
       );
       return events;
     }
@@ -1160,8 +1897,15 @@ export function resolveOutcomeOnSquare(
 
   if (outcome.type === 'cash') {
     applyCashDelta(state, player, outcome.val, outcome.label);
-    if (outcome.val > 0) play(() => sfx.gain());
-    else if (outcome.val < 0) play(() => sfx.loss());
+    if (outcome.val > 0) {
+      const turfCut = applyTurfEarningsCut(state, player, side, outcome.val, outcome.label);
+      if (turfCut && state.lastOutcomeBanner) {
+        state.lastOutcomeBanner.turfCutNote = `👑 15% Turf Cut: -$${turfCut.cutAmount.toLocaleString()} to ${shortPlayerName(turfCut.turfOwner)}`;
+      }
+      play(() => sfx.gain());
+    } else if (outcome.val < 0) {
+      play(() => sfx.loss());
+    }
     if (checkWinner(state)) return { kind: 'DONE' };
     return evaluateOfferCrewModal(state, player, piece);
   }
@@ -1207,10 +1951,15 @@ export function resolveOutcomeOnSquare(
     const pd = computeSameSidePayday(state, player, piece);
     if (pd.total > 0) {
       applyCashDelta(state, player, pd.total, `PAYDAY (${pd.crewCount} crew on ${pd.targetSide})`);
+      const turfCut = applyTurfEarningsCut(state, player, pd.targetSide, pd.total, 'PAYDAY');
+      if (turfCut && state.lastOutcomeBanner) {
+        state.lastOutcomeBanner.turfCutNote = `👑 15% Turf Cut: -$${turfCut.cutAmount.toLocaleString()} to ${shortPlayerName(turfCut.turfOwner)}`;
+      }
       play(() => sfx.gain());
     } else {
       addLog(state, `PAYDAY on ${pd.targetSide}: $0 (need other crew on same quadrant).`, 'neutral');
     }
+    if (checkWinner(state)) return { kind: 'DONE' };
     return evaluateOfferCrewModal(state, player, piece);
   }
 
@@ -1241,8 +1990,15 @@ export function resolveOutcomeOnSquare(
     const upfront = getSpecificJobUpfrontCash(outcome);
     if (upfront !== 0) {
       applyCashDelta(state, player, upfront, `${outcome.label} (paid upfront)`);
-      if (upfront > 0) play(() => sfx.gain());
-      else play(() => sfx.loss());
+      if (upfront > 0) {
+        const turfCut = applyTurfEarningsCut(state, player, side, upfront, outcome.label);
+        if (turfCut && state.lastOutcomeBanner) {
+          state.lastOutcomeBanner.turfCutNote = `👑 15% Turf Cut: -$${turfCut.cutAmount.toLocaleString()} to ${shortPlayerName(turfCut.turfOwner)}`;
+        }
+        play(() => sfx.gain());
+      } else {
+        play(() => sfx.loss());
+      }
     }
     player.sideJobs[side].push({
       id: state.nextJobId++,
@@ -1259,80 +2015,9 @@ export function resolveOutcomeOnSquare(
   }
 
   if (outcome.type === 'cab') {
-    if (player.isCpu) {
-      // CPU stays on its own side for free (no taxi fare, keeps its jobs)
-      addLog(state, `${shortPlayerName(player)} stayed on ${side} (no cab fare).`, 'neutral');
-      return { kind: 'DONE' };
-    }
-
-    const opp = OPPOSITE_SIDE[side];
-    const neighbors = NEIGHBOR_SIDES[side] ?? [];
-    const jobsToLose = (player.sideJobs[side] ?? []).filter((j) => j.pieceId === piece.id);
-    const jobWarning =
-      jobsToLose.length > 0
-        ? ` Taking a taxi will forfeit your ${side} job(s): ${jobsToLose.map((j) => j.label).join(', ')}.`
-        : '';
-
-    const takeTaxi = (d: GameState, destSide: Side, fare: number, kindLabel: string) => {
-      const pc = d.pieces.find((x) => x.id === piece.id);
-      const dp = d.players[player.id];
-      if (!pc || !dp) return;
-      forfeitJobsForPieceOnSide(d, dp, pc, side);
-      pc.side = destSide;
-      pc.coord = coord;
-      d.lastTrail = {
-        fromSide: side,
-        fromCoord: coord,
-        toSide: destSide,
-        toCoord: coord,
-        pieceId: pc.id,
-      };
-      applyCashDelta(d, dp, -fare, `Cab (${kindLabel}: ${side} → ${destSide} ${coord})`);
-      sfx.move();
-      // Taking a taxi ends your turn immediately.
-      if (!checkWinner(d)) advanceToNextTurn(d);
-    };
-
-    const actions: Array<{
-      label: string;
-      variant?: ModalAction['variant'];
-      apply: (d: GameState) => void;
-    }> = [
-      {
-        label: `Stay on ${side} ($0 — Free)`,
-        variant: 'secondary',
-        apply: (d) => {
-          addLog(d, `${shortPlayerName(d.players[player.id])} declined the cab and stayed on ${side} ($0).`, 'neutral');
-          enterPostMoveOrAdvance(d, d.players[player.id]);
-        },
-      },
-    ];
-
-    for (const nSide of neighbors) {
-      const occCount = piecesAt(state, nSide, coord).length;
-      if (occCount < 2) {
-        actions.push({
-          label: `Taxi to ${nSide} ${coord} — Neighbor ($${GAME_CONFIG.CAB_SAME_COST})`,
-          variant: 'primary',
-          apply: (d) => takeTaxi(d, nSide, GAME_CONFIG.CAB_SAME_COST, 'neighbor'),
-        });
-      }
-    }
-
-    if (piecesAt(state, opp, coord).length < 2) {
-      actions.push({
-        label: `Taxi to ${opp} ${coord} — Opposite ($${GAME_CONFIG.CAB_OPPOSITE_COST})`,
-        variant: 'primary',
-        apply: (d) => takeTaxi(d, opp, GAME_CONFIG.CAB_OPPOSITE_COST, 'opposite'),
-      });
-    }
-
-    return {
-      kind: 'MODAL',
-      title: `Cab Spot — ${side} ${coord}`,
-      description: `Stay on ${side} for free ($0), or take a taxi to the same coordinate (${coord}) on another side and end your turn.${jobWarning}`,
-      actions,
-    };
+    // Legacy cab cards have been retired in favor of the pre-turn $250 Taxi Ride system.
+    addLog(state, `${shortPlayerName(player)} checked the corner on ${side} ${coord} — quiet block.`, 'neutral');
+    return { kind: 'DONE' };
   }
 
   if (outcome.type === 'get_shot') {
@@ -1415,7 +2100,23 @@ export function resolveOutcomeOnSquare(
         clearAllJobsForPiece(d, target.id);
         d.pieces = d.pieces.filter((x) => x.id !== target.id);
         addLog(d, `${own.name}'s ${ROLE_META[target.role].label} was killed!`, 'alert');
-        checkPlayerEliminationAfterPieceLoss(d, own, target.role, 'shot off the board');
+        const takeover = checkPlayerEliminationAfterPieceLoss(
+          d,
+          own,
+          target.role,
+          'shot off the board',
+          { killerPlayerId: player.id },
+        );
+        if (takeover) {
+          d.lastOutcomeBanner = {
+            side,
+            coord: target.coord,
+            role: target.role,
+            label: `🏴‍☠️ Eliminated ${takeover.victimName}! Inherited $${takeover.inheritedCash.toLocaleString()} + ${takeover.inheritedPiecesCount} piece${takeover.inheritedPiecesCount === 1 ? '' : 's'}!`,
+            playerName: d.players[player.id].name,
+            tone: 'gain',
+          };
+        }
       }
       checkWinner(d);
     };
@@ -1464,6 +2165,10 @@ export function resolveOutcomeOnSquare(
       const self = d.players[player.id];
       applyCashDelta(d, rp, -ROB_AMOUNT, `Robbed by ${self.name} on ${side}`);
       applyCashDelta(d, self, ROB_AMOUNT, `Robbed $${ROB_AMOUNT} from ${rp.name} on ${side}`);
+      const turfCut = applyTurfEarningsCut(d, self, side, ROB_AMOUNT, `Robbed ${rp.name}`);
+      if (turfCut && d.lastOutcomeBanner) {
+        d.lastOutcomeBanner.turfCutNote = `👑 15% Turf Cut: -$${turfCut.cutAmount.toLocaleString()} to ${shortPlayerName(turfCut.turfOwner)}`;
+      }
       sfx.gain();
     };
     if (player.isCpu) {
@@ -1555,7 +2260,7 @@ export function resolveOutcomeOnSquare(
       bg.coord = targetCoord;
       addLog(
         state,
-        `${player.name} repositioned Bodyguard from ${oldSide} ${oldCoord} to ${targetSide} ${targetCoord}.`,
+        `${player.name} repositioned Bodyguard from ${oldSide} ${oldCoord} to ${targetSide} ${targetCoord} (turn ended — no square effect).`,
         'move',
       );
       return { kind: 'DONE' };

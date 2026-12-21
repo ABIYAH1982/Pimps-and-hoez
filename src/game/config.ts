@@ -69,10 +69,10 @@ export const QUADRANT_PRICING: Record<Side, QuadrantPricing> = {
 };
 
 export const GUN_COST: Record<Side, number> = {
-  North: 1000,
-  South: 2000,
+  North: 3000,
+  South: 3000,
   West: 3000,
-  East: 4000,
+  East: 3000,
 };
 
 export const PAYDAY_RATES: Record<Side, { Pimp: Partial<Record<Role, number>>; Kingpin: Partial<Record<Role, number>> }> = {
@@ -101,6 +101,16 @@ export const AI_NAMES = ['Cuddy', 'Aaron', 'Bully'];
 export const PLAYER_COLORS = ['#ff5252', '#40c4ff', '#69f0ae', '#ffd740'];
 
 export const SHOOTABLE: Set<Role> = new Set(['Pimp', 'Kingpin', 'BB', 'BG']);
+
+/**
+ * Only Pimp, Bodyguard (BG), Bottom Bitch (BB), and Kingpin can use guns on a side.
+ * H.I.T.s and Hoes cannot use a gun.
+ */
+export const GUN_ELIGIBLE_ROLES: Set<Role> = new Set(['Pimp', 'BG', 'BB', 'Kingpin']);
+
+export function canRoleUseGun(role: Role): boolean {
+  return GUN_ELIGIBLE_ROLES.has(role);
+}
 export const PERSUADABLE_ROLES: Set<Role> = new Set(['HIT', 'Hoe', 'BB']);
 
 // Easy-to-tweak gameplay balance knobs
@@ -114,16 +124,21 @@ export const GAME_CONFIG = {
   CPU_THINK_MS: 420,
   MOVE_ANIM_MS: 2650,
   MAX_LOG_ENTRIES: 100,
+  GUN_FLAT_COST: 3000,
+  AK47_COST: 6000,
+  AK47_MAX_TARGETS: 3,
   BULLET_COST: 700,
-  CAR_BUY_COST: 10000,
+  CAR_BUY_COST: 5000,
+  TAXI_RIDE_COST: 250,
+  DRIVE_BY_COST: 1500,
 };
 
 export function getSidePricing(side: Side): QuadrantPricing {
   return QUADRANT_PRICING[side];
 }
 
-export function getGunCost(side: Side): number {
-  return GUN_COST[side];
+export function getGunCost(_side: Side): number {
+  return GAME_CONFIG.GUN_FLAT_COST;
 }
 
 export function getBuyCost(side: Side, role: 'HIT' | 'BG' | 'Pimp'): number {

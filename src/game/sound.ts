@@ -668,4 +668,70 @@ export const sfx = {
     playTone(260, 140, 0.18, 'sawtooth', 0.06, 0);
     playTone(180, 80, 0.22, 'triangle', 0.07, 0.14);
   },
+  tireSkirt() {
+    try {
+      const ctx = getCtx();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+
+      // High-pitched rubber tire squeal + screechy chirp ("SKRRRRT!")
+      const screech = ctx.createOscillator();
+      const screechFilt = ctx.createBiquadFilter();
+      const screechGain = ctx.createGain();
+      screech.type = 'sawtooth';
+      screech.frequency.setValueAtTime(1180, now);
+      screech.frequency.exponentialRampToValueAtTime(1640, now + 0.16);
+      screech.frequency.exponentialRampToValueAtTime(980, now + 0.56);
+      screechFilt.type = 'bandpass';
+      screechFilt.frequency.setValueAtTime(1550, now);
+      screechFilt.Q.setValueAtTime(4.2, now);
+      screechGain.gain.setValueAtTime(0.001, now);
+      screechGain.gain.linearRampToValueAtTime(0.11, now + 0.04);
+      screechGain.gain.exponentialRampToValueAtTime(0.001, now + 0.58);
+      screech.connect(screechFilt);
+      screechFilt.connect(screechGain);
+      screechGain.connect(ctx.destination);
+      screech.start(now);
+      screech.stop(now + 0.6);
+
+      // Filtered asphalt skid texture
+      const skidLen = Math.floor(ctx.sampleRate * 0.45);
+      const skidBuf = ctx.createBuffer(1, skidLen, ctx.sampleRate);
+      const skidData = skidBuf.getChannelData(0);
+      for (let i = 0; i < skidLen; i++) {
+        skidData[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / skidLen, 1.5);
+      }
+      const skidSrc = ctx.createBufferSource();
+      skidSrc.buffer = skidBuf;
+      const skidBp = ctx.createBiquadFilter();
+      skidBp.type = 'bandpass';
+      skidBp.frequency.setValueAtTime(2600, now);
+      skidBp.Q.setValueAtTime(2.6, now);
+      const skidGain = ctx.createGain();
+      skidGain.gain.setValueAtTime(0.24, now);
+      skidGain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+      skidSrc.connect(skidBp);
+      skidBp.connect(skidGain);
+      skidGain.connect(ctx.destination);
+      skidSrc.start(now);
+
+      // Quick rev-up peel out engine roar
+      playTone(68, 185, 0.45, 'sawtooth', 0.07, 0.08);
+    } catch {
+      // ignore Web Audio failure
+    }
+  },
+  evilLaugh() {
+    // Cartoon villain cackle ("HA-HA-HA-HAAA!") as getaway car rides back laughing
+    const syllables = [
+      { delay: 0.04, startF: 360, endF: 280, dur: 0.14 },
+      { delay: 0.22, startF: 410, endF: 310, dur: 0.14 },
+      { delay: 0.4, startF: 470, endF: 340, dur: 0.15 },
+      { delay: 0.59, startF: 540, endF: 260, dur: 0.34 },
+    ];
+    for (const s of syllables) {
+      playTone(s.startF, s.endF, s.dur, 'sawtooth', 0.055, s.delay);
+      playTone(s.startF * 1.5, s.endF * 1.4, s.dur, 'triangle', 0.04, s.delay);
+    }
+  },
 };

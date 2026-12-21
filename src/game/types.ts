@@ -49,6 +49,7 @@ export interface Piece {
   coord: Coord;
   shots: number;
   hasGun?: boolean;
+  hasAk47?: boolean;
   bullets?: number;
   customName?: string;
   customization?: PieceCustomization;
@@ -76,6 +77,9 @@ export interface Player {
   skipNextTurn: boolean;
   hasCar: boolean;
   carCustom?: CarCustomization;
+  hasGun?: boolean;
+  hasAk47?: boolean;
+  bullets?: number;
   color: string;
   sideJobs: Record<Side, SideJob[]>;
 }
@@ -97,7 +101,7 @@ export interface Trail {
   pieceId: number;
 }
 
-export type MoveType = 'same_quad' | 'neighbor_jump' | 'bg_guard' | 'hire' | 'car_ride';
+export type MoveType = 'same_quad' | 'neighbor_jump' | 'bg_guard' | 'hire' | 'car_ride' | 'taxi_ride';
 
 export interface MoveDest {
   side: Side;
@@ -188,6 +192,12 @@ export interface PeriodicPayoutEvent {
   jobLabel: string;
   amount: number;
   newCash: number;
+  turfCut?: {
+    ownerId: number;
+    ownerName: string;
+    ownerColor: string;
+    cutAmount: number;
+  };
 }
 
 export type RevealedMap = Record<string, boolean>;
@@ -213,6 +223,7 @@ export interface GameState {
   positioningBg: PositioningBgState | null;
   pendingMystery?: PendingMysteryState | null;
   pendingJobPayouts?: PeriodicPayoutEvent[] | null;
+  activeTaxiPieceId?: number | null;
   mysteryDeckId?: number;
   winnerId: number | null;
   gameOverReason?: string | null;
@@ -223,6 +234,7 @@ export interface GameState {
     label: string;
     playerName: string;
     tone: 'gain' | 'loss' | 'neutral' | 'alert';
+    turfCutNote?: string;
   } | null;
 }
 

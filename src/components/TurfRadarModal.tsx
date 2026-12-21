@@ -57,7 +57,7 @@ export function TurfRadarModal({ game, onClose, onNavigateToSide }: TurfRadarMod
                 </span>
               </div>
               <p className="text-[11px] text-[#98a0b8]">
-                Real-time city map · Territory dominance (3+ crew = Street Toll) · Tap any block to pan there
+                Real-time city map · Dominance (3+ crew = Street Toll + 15% rival earnings cut) · Tap any block to pan
               </p>
             </div>
           </div>
@@ -99,7 +99,7 @@ export function TurfRadarModal({ game, onClose, onNavigateToSide }: TurfRadarMod
               <Crown className="h-3 w-3 text-amber-400" /> Dominance = 3+ Crew
             </span>
             <span className="hidden sm:inline">·</span>
-            <span className="hidden sm:inline">Rivals pay street tax on entry</span>
+            <span className="hidden sm:inline">Rivals pay entry toll + 15% of earnings</span>
           </div>
         </div>
 
@@ -160,7 +160,7 @@ export function TurfRadarModal({ game, onClose, onNavigateToSide }: TurfRadarMod
                             </span>
                           </div>
                           <span className="shrink-0 font-mono text-[10.5px] font-black uppercase tracking-wider text-amber-300">
-                            +${dom.tollAmount} Toll
+                            +${dom.tollAmount} Toll · 15% Cut
                           </span>
                         </div>
                       ) : (
@@ -311,7 +311,7 @@ export function TurfRadarModal({ game, onClose, onNavigateToSide }: TurfRadarMod
         {/* Footer Actions */}
         <div className="flex items-center justify-between border-t border-[#262c3f] bg-[#141824] px-4 py-3 sm:px-6">
           <p className="text-[11px] text-[#98a0b8]">
-            Tip: Lock down 3 or more crew members on a side to collect street tolls automatically when rivals enter.
+            Tip: Lock down 3+ crew on a side to collect entry tolls and take 15% of every dollar rivals earn over there.
           </p>
           <button
             type="button"

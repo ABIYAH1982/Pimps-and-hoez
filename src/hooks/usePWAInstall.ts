@@ -21,10 +21,26 @@ function detectIOS(): boolean {
   return /iPad|iPhone|iPod/.test(ua) && !('MSStream' in window);
 }
 
+function detectEmbedded(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState<boolean>(detectStandalone);
   const [isIOS] = useState<boolean>(detectIOS);
+  const [isEmbedded] = useState<boolean>(detectEmbedded);
+  const directUrl =
+    typeof window !== 'undefined' && window.location.origin && window.location.origin !== 'null'
+      ? `${window.location.origin}/`
+      : typeof window !== 'undefined'
+        ? window.location.href
+        : '/';
 
   useEffect(() => {
     const onBeforeInstallPrompt = (event: Event) => {
@@ -70,6 +86,8 @@ export function usePWAInstall() {
     isInstallable: Boolean(deferredPrompt),
     isInstalled,
     isIOS,
+    isEmbedded,
+    directUrl,
     promptInstall,
   };
 }
