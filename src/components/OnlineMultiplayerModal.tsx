@@ -74,6 +74,7 @@ export function OnlineMultiplayerModal({
   onRequestNotifications,
   onSelectRoom,
   onClearInviteCode,
+  onStartDraft,
   onClose,
   onToast,
 }: OnlineMultiplayerModalProps) {
@@ -394,7 +395,7 @@ export function OnlineMultiplayerModal({
           {notificationPermission === 'granted' && (
             <div className="flex items-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-950/35 px-3 py-1.5 text-[11px] font-bold text-emerald-300">
               <Bell className="h-3.5 w-3.5 shrink-0" />
-              <span>Turn Notifications Active — alerts fire when turns update while the app is open or backgrounded.</span>
+              <span>Turn Notifications Active — alerts only fire when you&apos;re away from the app.</span>
             </div>
           )}
 
@@ -486,15 +487,15 @@ export function OnlineMultiplayerModal({
               {/* Host Settings */}
               {isHost && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#2f3447] bg-[#171b28] px-3 py-2 text-xs">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-bold text-[#cbd5e1]">Seats:</span>
-                    {[2, 3, 4].map((n) => (
+                    {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
                       <button
                         key={n}
                         type="button"
                         disabled={n < activeRoom.participantUids.length}
                         onClick={() => void hostUpdateLobbyConfig(activeRoom.roomId, { maxPlayers: n })}
-                        className={`rounded-md border px-2.5 py-1 font-mono text-[11px] font-black ${
+                        className={`rounded-md border px-2 py-1 font-mono text-[11px] font-black ${
                           activeRoom.maxPlayers === n
                             ? 'border-[#f5b942] bg-[#f5b942]/20 text-[#fde047]'
                             : 'border-[#2f3447] bg-[#1f2433] text-[#98a0b8] disabled:opacity-35'
@@ -504,17 +505,29 @@ export function OnlineMultiplayerModal({
                       </button>
                     ))}
                   </div>
-                  <label className="flex cursor-pointer items-center gap-2 font-bold text-[#d3d9eb]">
-                    <input
-                      type="checkbox"
-                      checked={activeRoom.fillWithAi}
-                      onChange={(e) =>
-                        void hostUpdateLobbyConfig(activeRoom.roomId, { fillWithAi: e.target.checked })
-                      }
-                      className="h-4 w-4 accent-[#f5b942]"
-                    />
-                    <span>Fill empty seats with AI</span>
-                  </label>
+                  <div className="flex flex-col items-start gap-1 sm:items-end">
+                    <label className="flex cursor-pointer items-center gap-2 font-bold text-[#d3d9eb]">
+                      <input
+                        type="checkbox"
+                        checked={activeRoom.fillWithAi}
+                        onChange={(e) =>
+                          void hostUpdateLobbyConfig(activeRoom.roomId, { fillWithAi: e.target.checked })
+                        }
+                        className="h-4 w-4 accent-[#f5b942]"
+                      />
+                      <span>Fill empty seats with AI</span>
+                    </label>
+                    {activeRoom.fillWithAi && activeRoom.seats.length < activeRoom.maxPlayers && (
+                      <span className="text-[10.5px] font-bold text-[#4ade80]">
+                        +{activeRoom.maxPlayers - activeRoom.seats.length} AI bot{activeRoom.maxPlayers - activeRoom.seats.length === 1 ? '' : 's'} will join on Start Game!
+                      </span>
+                    )}
+                    {activeRoom.fillWithAi && activeRoom.seats.length >= activeRoom.maxPlayers && (
+                      <span className="text-[10.5px] font-bold text-[#fde047]">
+                        All {activeRoom.maxPlayers} seats full — pick a higher seat count to add AI bots.
+                      </span>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -533,8 +546,6 @@ export function OnlineMultiplayerModal({
                       </div>
                     );
                   }
-                  const meta = seat.crewTheme ? CREW_THEME_META[seat.crewTheme] : null;
-                  const art = seat.crewTheme ? getPieceArtwork(seat.crewTheme, 'Pimp') : null;
                   const isMe = seat.uid === user.uid;
                   return (
                     <div
@@ -543,13 +554,9 @@ export function OnlineMultiplayerModal({
                         isMe ? 'border-[#f5b942] bg-[#241e12]' : 'border-[#2f3447] bg-[#181d2b]'
                       }`}
                     >
-                      {art ? (
-                        <img src={art} alt="" className="h-11 w-auto shrink-0 object-contain" />
-                      ) : (
-                        <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#23293c]">
-                          👑
-                        </div>
-                      )}
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#23293c] text-lg">
+                        🎲
+                      </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 text-xs font-extrabold text-white">
                           <span className="truncate">{seat.displayName}</span>
@@ -562,14 +569,17 @@ export function OnlineMultiplayerModal({
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] font-bold" style={{ color: meta?.textColor ?? '#cbd5e1' }}>
-                          {meta?.label ?? 'Picking Crew'} · {seat.side ?? 'East'} {seat.startCoord ?? 'B2'}
+                        <div className="text-[11px] font-bold text-[#94a3b8]">
+                          Joined · Ready to roll dice
                         </div>
                       </div>
                     </div>
                   );
                 })}
               </div>
+              <p className="text-center text-[11px] font-semibold text-[#98a0b8]">
+                Characters, sides, and turn order are decided after starting the game by rolling the dice.
+              </p>
 
               {/* My Display Name in Lobby */}
               {mySeat && (
@@ -624,7 +634,7 @@ export function OnlineMultiplayerModal({
                       className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#22c55e] to-[#4ade80] px-5 py-2.5 text-xs font-black uppercase tracking-wide text-[#07180c] shadow-lg hover:brightness-110 disabled:opacity-50"
                     >
                       <Play className="h-4 w-4 fill-current" />
-                      <span>Roll Turn Order &amp; Draft!</span>
+                      <span>Start Game</span>
                     </button>
                   ) : (
                     <div className="rounded-xl border border-[#38bdf8]/40 bg-[#122032] px-4 py-2.5 text-xs font-bold text-[#7dd3fc]">
@@ -710,10 +720,10 @@ export function OnlineMultiplayerModal({
 
                     <div>
                       <label className="mb-1 block text-[11px] font-black uppercase tracking-wider text-[#cbd5e1]">
-                        Total Players (Up to 4)
+                        Total Players (1 to 8)
                       </label>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {[2, 3, 4].map((n) => (
+                      <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-8">
+                        {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
                           <button
                             key={n}
                             type="button"
@@ -739,7 +749,7 @@ export function OnlineMultiplayerModal({
                       className="h-4 w-4 accent-[#f5b942]"
                     />
                     <span>
-                      Fill empty seats with AI bots (great for 2 humans + 1–2 AIs!)
+                      Fill empty seats with AI bots (great for mixing humans &amp; AIs up to 8 players!)
                     </span>
                   </label>
 

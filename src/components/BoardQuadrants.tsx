@@ -280,30 +280,12 @@ export function BoardQuadrants({
                                         </span>
                                       </>
                                     )}
-                                    {squadHasGun && (
-                                      <span
-                                        title={`Squad ${squadHasAk ? 'AK-47' : 'Gun'} (${squadBullets} shared bullet(s))`}
-                                        className={`absolute -left-1 -top-0.5 z-30 rounded-full border bg-[#111520]/95 px-1 text-[8px] font-black leading-[13px] shadow-md ${
-                                          squadHasAk
-                                            ? 'border-[#fb923c]/80 text-[#fdba74]'
-                                            : 'border-[#f5b942]/70 text-[#fde047]'
-                                        }`}
-                                      >
-                                        {squadHasAk ? '🔥' : '🔫'}
-                                        {squadBullets > 0 ? squadBullets : ''}
-                                      </span>
-                                    )}
                                     {isInWhip && (
                                       <span
                                         title="Seated inside the Pimp Mobile — draw a card to drive!"
                                         className="absolute -top-3.5 left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-full border border-[#38bdf8] bg-[#0b1f33]/95 px-1.5 py-0.5 font-mono text-[8px] font-black leading-none text-[#7dd3fc] shadow-[0_2px_10px_rgba(56,189,248,0.65)]"
                                       >
                                         IN CAR
-                                      </span>
-                                    )}
-                                    {pc.shots > 0 && (
-                                      <span className="absolute -right-1 -top-0.5 z-30 rounded-full border border-white/40 bg-[#dc2626] px-1 text-[7.5px] font-black leading-[13px] text-white shadow-md">
-                                        {pc.shots}
                                       </span>
                                     )}
                                   </span>
@@ -334,6 +316,32 @@ export function BoardQuadrants({
                                     {isPunched ? '😵 ' : isCrying ? '😭 ' : ''}
                                     {shortDisplay}
                                   </span>
+
+                                  {(squadHasGun || pc.shots > 0) && (
+                                    <span className="mt-0.5 flex items-center justify-center gap-0.5">
+                                      {squadHasGun && (
+                                        <span
+                                          title={`Squad ${squadHasAk ? 'AK-47' : 'Gun'} (${squadBullets} shared bullet(s))`}
+                                          className={`rounded-full border bg-[#111520]/95 px-1 text-[7.5px] font-black leading-[12px] shadow-md ${
+                                            squadHasAk
+                                              ? 'border-[#fb923c]/80 text-[#fdba74]'
+                                              : 'border-[#f5b942]/70 text-[#fde047]'
+                                          }`}
+                                        >
+                                          {squadHasAk ? '🔥' : '🔫'}
+                                          {squadBullets > 0 ? squadBullets : ''}
+                                        </span>
+                                      )}
+                                      {pc.shots > 0 && (
+                                        <span
+                                          title={`${pc.shots} of ${GAME_CONFIG.MAX_SHOTS} shots`}
+                                          className="rounded-full border border-white/40 bg-[#dc2626] px-1 text-[7.5px] font-black leading-[12px] text-white shadow-md"
+                                        >
+                                          {pc.shots}
+                                        </span>
+                                      )}
+                                    </span>
+                                  )}
                                 </span>
                               );
                             }

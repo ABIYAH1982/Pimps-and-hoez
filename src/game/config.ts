@@ -98,7 +98,16 @@ export const NEIGHBOR_SIDES: Record<Side, Side[]> = {
 
 export const AI_NAMES = ['Cuddy', 'Aaron', 'Bully'];
 
-export const PLAYER_COLORS = ['#ff5252', '#40c4ff', '#69f0ae', '#ffd740'];
+export const PLAYER_COLORS = [
+  '#ff5252',
+  '#40c4ff',
+  '#69f0ae',
+  '#ffd740',
+  '#c084fc',
+  '#f472b6',
+  '#fb923c',
+  '#2dd4bf',
+];
 
 export const SHOOTABLE: Set<Role> = new Set(['Pimp', 'Kingpin', 'BB', 'BG']);
 

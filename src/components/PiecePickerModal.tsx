@@ -113,9 +113,9 @@ export function PiecePickerModal({
           </div>
 
           {/* Car Preview & Controls */}
-          {(player.hasCar || (pieces.length > 4 && occupiedSides.length > 1)) && (
+          {(player.hasCar || occupiedSides.length > 1) && (
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-              {pieces.length > 4 && occupiedSides.length > 1 ? (
+              {occupiedSides.length > 1 ? (
                 <div className="flex flex-wrap gap-1">
                   <button
                     type="button"
@@ -179,10 +179,39 @@ export function PiecePickerModal({
           )}
         </div>
 
-        {/* Scrollable Character Cards Grid */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
-            {visibleItems.map(({ piece, normalCount, carDests, jobsHere, canMove }) => {
+        {/* Scrollable Character Cards Grid (split into side blocks when spread across multiple sides) */}
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3.5 py-3">
+          {(sideFilter === 'ALL' && occupiedSides.length > 1
+            ? occupiedSides.map((s) => ({
+                side: s as Side | null,
+                items: visibleItems.filter((m) => m.piece.side === s),
+              }))
+            : [{ side: sideFilter === 'ALL' ? null : sideFilter, items: visibleItems }]
+          ).map(({ side: sectionSide, items }) => {
+            const sectionAcc = sectionSide ? SIDE_ACCENT[sectionSide] : null;
+            return (
+              <div
+                key={sectionSide ?? 'all'}
+                className={
+                  sectionAcc
+                    ? `rounded-[14px] border p-2.5 ${sectionAcc.ring} ${sectionAcc.tint}`
+                    : ''
+                }
+              >
+                {sectionSide && sectionAcc && (
+                  <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
+                    <span
+                      className={`font-display text-xs font-black uppercase tracking-wide ${sectionAcc.text}`}
+                    >
+                      {sectionSide} Side
+                    </span>
+                    <span className="rounded bg-black/35 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#e2e8f0]">
+                      {items.length} {items.length === 1 ? 'piece' : 'pieces'}
+                    </span>
+                  </div>
+                )}
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
+                  {items.map(({ piece, normalCount, carDests, jobsHere, canMove }) => {
               const roleMeta = ROLE_META[piece.role];
               const acc = SIDE_ACCENT[piece.side];
               const artTheme = player.crewTheme ?? piece.side;
@@ -324,10 +353,13 @@ export function PiecePickerModal({
                           : 'Spot Full'}
                     </span>
                   )}
+                  </div>
+                );
+              })}
                 </div>
-              );
-            })}
-          </div>
+              </div>
+            );
+          })}
         </div>
 
         {/* Footer */}

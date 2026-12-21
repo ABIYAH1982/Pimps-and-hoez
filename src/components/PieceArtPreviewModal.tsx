@@ -21,7 +21,7 @@ import kngOpt3Img from '../assets/images/eastside_kingpin_opt3_1797667210376.jpg
 import sHitOpt1Img from '../assets/images/south_hit_opt1_1797667466966.jpg';
 import sHitOpt2Img from '../assets/images/south_hit_opt2_1797667467376.jpg';
 import sHitOpt3Img from '../assets/images/south_hit_opt3_1797667467730.jpg';
-import sHoeOpt1Img from '../assets/images/south_hoe_opt1_1797667514273.jpg';
+import sHoeOpt1Img from '../assets/images/south_hoe_opt2_1797667514853.jpg';
 import sHoeOpt2Img from '../assets/images/south_hoe_opt2_1797667514853.jpg';
 import sHoeOpt3Img from '../assets/images/south_hoe_opt3_1797667516243.jpg';
 import sBbOpt1Img from '../assets/images/south_bb_opt1_1797667516873.jpg';

@@ -69,6 +69,8 @@ const PieceArtPreviewModal = lazy(() =>
 import {
   GAME_CONFIG,
   ROLE_META,
+  SIDE_ACCENT,
+  SIDES,
   canRoleUseGun,
   getBuyCost,
   getUpgradeCost,
@@ -123,6 +125,7 @@ import { getNextBossLine, isCrewLossRole } from './game/bossLines';
 import { getNextDeathLine, getNextSurviveHitLine } from './game/deathLines';
 import { pickDriveByLaughLine, pickDriveByVictimLines } from './game/driveByLines';
 import { getMysteryDeckEdition, shuffleMysteryCardsForVisit } from './game/mysteryOutcomes';
+import { pickInitialAiNames } from './game/names';
 import { CREW_THEME_META, getPieceArtMeta, getPieceArtwork } from './game/pieceArt';
 import { checkTurfTollEvent, getCityTurfDominance, TURF_TOLL_RATES } from './game/turf';
 import { setMuted, sfx, subscribeShotEffect } from './game/sound';
@@ -281,11 +284,20 @@ export default function App() {
   const humanTurnScrollKeyRef = useRef<string | null>(null);
   const lastAutoSaveKeyRef = useRef<string | null>(null);
   const onlineRoomRef = useRef<OnlineGameRoom | null>(null);
+  const activeRoomIdRef = useRef<string | null>(null);
+  const showIntroRef = useRef<boolean>(showIntro);
+  const showNewGameDraftRef = useRef<boolean>(showNewGameDraft);
+  const showOnlineModalRef = useRef<boolean>(showOnlineModal);
   const lastSyncedSeqRef = useRef<number>(-1);
   const isApplyingRemoteRef = useRef<boolean>(false);
   const suppressRemoteTurfTransferRef = useRef<boolean>(false);
   const syncPromiseRef = useRef<Promise<void>>(Promise.resolve());
   const lastOutgoingFingerprintRef = useRef<string>('');
+  const lastRemoteTrailKeyRef = useRef<string | null>(null);
+  const scheduleRef = useRef<(fn: () => void, ms: number) => void>(() => {});
+  const scrollToQuadrantRef = useRef<
+    (side: Side, durationMs?: number, onDone?: () => void, opts?: { aiAuto?: boolean }) => void
+  >(() => {});
   const seenRoomEventSeqRef = useRef<Map<string, number>>(new Map());
   const roomsListSeededRef = useRef<boolean>(false);
   const isHumanTurnRef = useRef<boolean>(true);
@@ -308,6 +320,10 @@ export default function App() {
   const skipNextTurfPopupRef = useRef<boolean>(true);
   gameRef.current = game;
   onlineRoomRef.current = activeRoom;
+  activeRoomIdRef.current = activeRoomId;
+  showIntroRef.current = showIntro;
+  showNewGameDraftRef.current = showNewGameDraft;
+  showOnlineModalRef.current = showOnlineModal;
 
   const isMyOnlineTurnNow = Boolean(
     activeRoom &&
@@ -367,15 +383,28 @@ export default function App() {
 
         if (ev.actorUid === uid || r.status !== 'active') continue;
 
+        const isAppVisible = typeof document !== 'undefined' && !document.hidden;
+        const isOnThisGameScreen =
+          isAppVisible &&
+          activeRoomIdRef.current === r.roomId &&
+          !showIntroRef.current &&
+          !showNewGameDraftRef.current &&
+          !showOnlineModalRef.current;
+
         if (r.turnUid === uid) {
-          sfx.jobHooray();
-          triggerToast(`🔔 Your turn in "${r.name}"! (${ev.actorName} moved)`);
-          void sendTurnNotification({
-            title: `🔔 Your Turn! · ${r.name}`,
-            body: `${ev.actorName}: ${ev.message}`,
-            tag: `turn-${r.roomId}`,
-          });
-        } else if (typeof document !== 'undefined' && document.hidden) {
+          if (!isOnThisGameScreen) {
+            sfx.jobHooray();
+            if (isAppVisible) {
+              triggerToast(`Your turn in "${r.name}"! (${ev.actorName} moved)`);
+            } else {
+              void sendTurnNotification({
+                title: `Your Turn! · ${r.name}`,
+                body: `${ev.actorName}: ${ev.message}`,
+                tag: `turn-${r.roomId}`,
+              });
+            }
+          }
+        } else if (!isAppVisible) {
           void sendTurnNotification({
             title: `${r.name} — Move Update`,
             body: `${ev.actorName}: ${ev.message}`,
@@ -400,6 +429,7 @@ export default function App() {
       if ((room.status === 'active' || room.status === 'finished') && room.gameState) {
         if (room.stateSeq !== lastSyncedSeqRef.current) {
           const isInitialRoomLoad = lastSyncedSeqRef.current === -1;
+          const prevGame = gameRef.current;
           lastSyncedSeqRef.current = room.stateSeq;
           isApplyingRemoteRef.current = true;
           suppressRemoteTurfTransferRef.current = true;
@@ -408,6 +438,20 @@ export default function App() {
           }
           const hydrated = hydrateGameFromFirestore(room.gameState);
           lastOutgoingFingerprintRef.current = JSON.stringify(sanitizeGameForFirestore(hydrated));
+
+          const tr = hydrated.lastTrail;
+          const nextTrailKey = tr
+            ? `${tr.fromSide}:${tr.fromCoord}->${tr.toSide}:${tr.toCoord}:${tr.pieceId}:${hydrated.round}:${hydrated.turn}`
+            : null;
+          const hasNewRemoteTrail =
+            !isInitialRoomLoad &&
+            Boolean(tr) &&
+            nextTrailKey !== null &&
+            nextTrailKey !== lastRemoteTrailKeyRef.current;
+
+          if (isInitialRoomLoad) {
+            lastRemoteTrailKeyRef.current = nextTrailKey;
+          }
 
           setShowIntro(false);
           setShowNewGameDraft(false);
@@ -420,6 +464,84 @@ export default function App() {
           setShowTaxiSideModal(false);
           setShowOnlineModal((wasOpen) => (room.status === 'active' && isInitialRoomLoad ? false : wasOpen));
           setGame(hydrated);
+
+          // Scroll camera & replay move animations for remote online turns just like AI turns
+          if (room.status === 'active') {
+            const nextTurnPlayer = hydrated.players[hydrated.turnIndex];
+            const nextTurnPieces = nextTurnPlayer
+              ? hydrated.pieces.filter((pc) => pc.ownerId === nextTurnPlayer.id)
+              : [];
+            const nextTurnSide: Side | null = nextTurnPlayer
+              ? (nextTurnPieces[0]?.side ?? nextTurnPlayer.homeSide)
+              : null;
+
+            if (hasNewRemoteTrail && tr) {
+              lastRemoteTrailKeyRef.current = nextTrailKey;
+              const movedPiece =
+                hydrated.pieces.find((pc) => pc.id === tr.pieceId) ??
+                prevGame.pieces.find((pc) => pc.id === tr.pieceId);
+              const movedOwner = movedPiece
+                ? (hydrated.players.find((pl) => pl.id === movedPiece.ownerId) ??
+                   prevGame.players.find((pl) => pl.id === movedPiece.ownerId))
+                : undefined;
+              const bannerTxt = `${hydrated.lastOutcomeBanner?.label ?? ''} ${hydrated.logs[0]?.message ?? ''}`;
+              const isTaxiMove = /taxi/i.test(bannerTxt);
+              const isCarMove = isTaxiMove || /drove the car|cruised in whip/i.test(bannerTxt);
+              const durationMs = isCarMove ? 2000 : 1200;
+
+              const runRemoteTrailAnim = () => {
+                const fromEl = cellRefs.current.get(`${tr.fromSide}:${tr.fromCoord}`);
+                const toEl = cellRefs.current.get(`${tr.toSide}:${tr.toCoord}`);
+                const stageEl = boardStageRef.current;
+                if (fromEl && toEl && stageEl && movedPiece && movedOwner) {
+                  const stageRect = stageEl.getBoundingClientRect();
+                  const cssScale = stageEl.offsetWidth > 0 ? stageRect.width / stageEl.offsetWidth : 1;
+                  const r1 = fromEl.getBoundingClientRect();
+                  const r2 = toEl.getBoundingClientRect();
+                  const artMeta = getPieceArtMeta(movedOwner.crewTheme ?? tr.toSide, movedPiece.role);
+                  const baseLabel = getPieceDisplayName(movedPiece, ROLE_META[movedPiece.role].label);
+                  setFlyingAnim({
+                    pieceId: movedPiece.id,
+                    icon: ROLE_META[movedPiece.role].icon,
+                    label: isTaxiMove ? `🚕 ${baseLabel}` : baseLabel,
+                    color: isTaxiMove ? '#facc15' : movedOwner.color,
+                    fromX: (r1.left + r1.width / 2 - stageRect.left) / cssScale,
+                    fromY: (r1.top + r1.height / 2 - stageRect.top) / cssScale,
+                    toX: (r2.left + r2.width / 2 - stageRect.left) / cssScale,
+                    toY: (r2.top + r2.height / 2 - stageRect.top) / cssScale,
+                    destSide: tr.toSide,
+                    destCoord: tr.toCoord,
+                    artwork: artMeta?.src ?? null,
+                    artworkFaces: artMeta?.faces,
+                    customization: movedPiece.customization,
+                    carMode: isCarMove && !isTaxiMove,
+                    carCustom: isCarMove && !isTaxiMove ? movedOwner.carCustom : undefined,
+                    crewTheme: movedOwner.crewTheme ?? tr.toSide,
+                    role: movedPiece.role,
+                    durationMs,
+                  });
+                  if (tr.fromSide !== tr.toSide) {
+                    scheduleRef.current(() => scrollToQuadrantRef.current(tr.toSide, 850), 300);
+                  }
+                  scheduleRef.current(() => {
+                    setFlyingAnim(null);
+                    if (nextTurnSide && hydrated.turnIndex !== prevGame.turnIndex) {
+                      scrollToQuadrantRef.current(nextTurnSide, 700);
+                    }
+                  }, durationMs + 180);
+                } else if (nextTurnSide && hydrated.turnIndex !== prevGame.turnIndex) {
+                  scrollToQuadrantRef.current(nextTurnSide, 750);
+                }
+              };
+
+              scrollToQuadrantRef.current(tr.fromSide, 550, runRemoteTrailAnim);
+            } else if (
+              nextTurnSide &&
+              (isInitialRoomLoad || hydrated.turnIndex !== prevGame.turnIndex)
+            ) {
+              scheduleRef.current(() => scrollToQuadrantRef.current(nextTurnSide, 700), 180);
+            }
+          }
         }
       }
     });
@@ -773,6 +895,8 @@ export default function App() {
     },
     [cancelScroll, smoothScrollToY],
   );
+  scheduleRef.current = schedule;
+  scrollToQuadrantRef.current = scrollToQuadrant;
 
   const scrollToCell = useCallback(
     (
@@ -1420,6 +1544,11 @@ export default function App() {
             const roleLabel = ROLE_META[movedPiece.role].label;
             const oldSide = movedPiece.side;
             const oldCoord = movedPiece.coord;
+            // Check Turf Dominance $300 entry toll BEFORE mutating movedPiece.side so tying a rival's turf still charges entry toll
+            const turfToll =
+              oldSide !== destSide
+                ? checkTurfTollEvent(destSide, dp.id, d.pieces, d.players)
+                : null;
             movedPiece.side = destSide;
             movedPiece.coord = destCoord;
             dp.turnsTaken++;
@@ -1432,17 +1561,17 @@ export default function App() {
             });
 
             // Feature 2: Turf Dominance Street Toll Check
-            const turfToll = checkTurfTollEvent(destSide, dp.id, d.pieces, d.players);
             if (turfToll) {
               const { turfOwner, tollAmount } = turfToll;
+              const liveOwner = d.players.find((pl) => pl.id === turfOwner.id) ?? turfOwner;
               applyCashDelta(d, dp, -tollAmount, `Turf Toll on ${destSide}`);
-              applyCashDelta(d, turfOwner, +tollAmount, `Turf Toll from ${dp.name} on ${destSide}`);
-              triggerToast(`🚨 TURF TOLL: ${dp.name} paid $${tollAmount} to ${turfOwner.name} on ${destSide}!`, 'info');
+              applyCashDelta(d, liveOwner, +tollAmount, `Turf Toll from ${dp.name} on ${destSide}`);
+              triggerToast(`🚨 TURF TOLL: ${dp.name} paid $${tollAmount} to ${liveOwner.name} on ${destSide}!`, 'info');
               d.logs.unshift({
                 id: d.nextLogId++,
                 round: d.round,
                 turnText: `${dp.name} · Turf Toll`,
-                message: `🚨 ${dp.name} stepped into ${turfOwner.name}'s locked turf on ${destSide} and paid a $${tollAmount} street toll!`,
+                message: `🚨 ${dp.name} stepped into ${liveOwner.name}'s locked turf on ${destSide} and paid a $${tollAmount} street toll!`,
                 tone: 'alert',
               });
             }
@@ -1809,16 +1938,36 @@ export default function App() {
           const roleLabel = ROLE_META[movedPiece.role].label;
           const oldSide = movedPiece.side;
           const oldCoord = movedPiece.coord;
+          const turfToll =
+            oldSide !== destSide
+              ? checkTurfTollEvent(destSide, dp.id, d.pieces, d.players)
+              : null;
           movedPiece.side = destSide;
           movedPiece.coord = destCoord;
           dp.turnsTaken++;
+          let tollNote: string | undefined;
+          if (turfToll) {
+            const liveOwner = d.players.find((pl) => pl.id === turfToll.turfOwner.id) ?? turfToll.turfOwner;
+            applyCashDelta(d, dp, -turfToll.tollAmount, `Turf Toll on ${destSide}`);
+            applyCashDelta(d, liveOwner, +turfToll.tollAmount, `Turf Toll from ${dp.name} on ${destSide}`);
+            tollNote = `🚨 Turf Toll: -$${turfToll.tollAmount} to ${shortPlayerName(liveOwner)}`;
+            triggerToast(`🚨 TURF TOLL: ${dp.name} paid $${turfToll.tollAmount} to ${liveOwner.name} on ${destSide}!`, 'info');
+            d.logs.unshift({
+              id: d.nextLogId++,
+              round: d.round,
+              turnText: `${dp.name} · Turf Toll`,
+              message: `🚨 ${dp.name} drove into ${liveOwner.name}'s locked turf on ${destSide} and paid a $${turfToll.tollAmount} street toll!`,
+              tone: 'alert',
+            });
+          }
           d.lastOutcomeBanner = {
             side: destSide,
             coord: destCoord,
             role: movedPiece.role,
             label: `Cruised in whip from ${oldSide} ${oldCoord} — turn ended (no square action)`,
             playerName: dp.name,
-            tone: 'neutral',
+            tone: turfToll ? 'alert' : 'neutral',
+            ...(tollNote ? { turfCutNote: tollNote } : {}),
           };
           d.logs.unshift({
             id: d.nextLogId++,
@@ -1923,19 +2072,39 @@ export default function App() {
           const roleLabel = ROLE_META[movedPiece.role].label;
           const oldSide = movedPiece.side;
           const oldCoord = movedPiece.coord;
+          const turfToll =
+            oldSide !== destSide
+              ? checkTurfTollEvent(destSide, dp.id, d.pieces, d.players)
+              : null;
           if (oldSide !== destSide) {
             forfeitJobsForPieceOnSide(d, dp, movedPiece, oldSide);
           }
           movedPiece.side = destSide;
           movedPiece.coord = destCoord;
           dp.turnsTaken++;
+          let tollNote: string | undefined;
+          if (turfToll) {
+            const liveOwner = d.players.find((pl) => pl.id === turfToll.turfOwner.id) ?? turfToll.turfOwner;
+            applyCashDelta(d, dp, -turfToll.tollAmount, `Turf Toll on ${destSide}`);
+            applyCashDelta(d, liveOwner, +turfToll.tollAmount, `Turf Toll from ${dp.name} on ${destSide}`);
+            tollNote = `🚨 Turf Toll: -$${turfToll.tollAmount} to ${shortPlayerName(liveOwner)}`;
+            triggerToast(`🚨 TURF TOLL: ${dp.name} paid $${turfToll.tollAmount} to ${liveOwner.name} on ${destSide}!`, 'info');
+            d.logs.unshift({
+              id: d.nextLogId++,
+              round: d.round,
+              turnText: `${dp.name} · Turf Toll`,
+              message: `🚨 ${dp.name} took a taxi into ${liveOwner.name}'s locked turf on ${destSide} and paid a $${turfToll.tollAmount} street toll!`,
+              tone: 'alert',
+            });
+          }
           d.lastOutcomeBanner = {
             side: destSide,
             coord: destCoord,
             role: movedPiece.role,
             label: `🚕 Taxi ride ($${GAME_CONFIG.TAXI_RIDE_COST}) from ${oldSide} ${oldCoord} — turn ended`,
             playerName: dp.name,
-            tone: 'neutral',
+            tone: turfToll ? 'alert' : 'neutral',
+            ...(tollNote ? { turfCutNote: tollNote } : {}),
           };
           d.logs.unshift({
             id: d.nextLogId++,
@@ -2823,15 +2992,35 @@ export default function App() {
           if (targetBg && dp) {
             const oldSide = targetBg.side;
             const oldCoord = targetBg.coord;
+            const turfToll =
+              oldSide !== destSide
+                ? checkTurfTollEvent(destSide, dp.id, d.pieces, d.players)
+                : null;
             targetBg.side = destSide;
             targetBg.coord = destCoord;
+            let tollNote: string | undefined;
+            if (turfToll) {
+              const liveOwner = d.players.find((pl) => pl.id === turfToll.turfOwner.id) ?? turfToll.turfOwner;
+              applyCashDelta(d, dp, -turfToll.tollAmount, `Turf Toll on ${destSide}`);
+              applyCashDelta(d, liveOwner, +turfToll.tollAmount, `Turf Toll from ${dp.name} on ${destSide}`);
+              tollNote = `🚨 Turf Toll: -$${turfToll.tollAmount} to ${shortPlayerName(liveOwner)}`;
+              triggerToast(`🚨 TURF TOLL: ${dp.name} paid $${turfToll.tollAmount} to ${liveOwner.name} on ${destSide}!`, 'info');
+              d.logs.unshift({
+                id: d.nextLogId++,
+                round: d.round,
+                turnText: `${dp.name} · Turf Toll`,
+                message: `🚨 ${dp.name}'s Bodyguard stepped into ${liveOwner.name}'s locked turf on ${destSide} and paid a $${turfToll.tollAmount} street toll!`,
+                tone: 'alert',
+              });
+            }
             d.lastOutcomeBanner = {
               side: destSide,
               coord: destCoord,
               role: targetBg.role,
               label: `Repositioned Bodyguard to ${destSide} ${destCoord} — turn ended (no square effect)`,
               playerName: dp.name,
-              tone: 'neutral',
+              tone: turfToll ? 'alert' : 'neutral',
+              ...(tollNote ? { turfCutNote: tollNote } : {}),
             };
             d.logs.unshift({
               id: d.nextLogId++,
@@ -2888,6 +3077,16 @@ export default function App() {
       handlePlaceBodyguard(side, coord);
       return;
     }
+    const ownPieceHere = game.pieces.find(
+      (pc) => pc.ownerId === activePlayer.id && pc.side === side && pc.coord === coord,
+    );
+    if (game.phase === 'NEED_DRAW' || game.phase === 'POST_MOVE') {
+      if (ownPieceHere) {
+        setGame((prev) => ({ ...prev, selectedPieceId: ownPieceHere.id }));
+        setCharCustomizer({ mode: 'edit', piece: ownPieceHere });
+      }
+      return;
+    }
     if (game.phase !== 'NEED_MOVE') return;
     const legal = legalDests.find((d) => d.side === side && d.coord === coord);
     if (legal && selectedPiece) {
@@ -2898,11 +3097,12 @@ export default function App() {
       }
       return;
     }
-    const ownPieceHere = game.pieces.find(
-      (pc) => pc.ownerId === activePlayer.id && pc.side === side && pc.coord === coord,
-    );
     if (ownPieceHere) {
-      setGame((prev) => ({ ...prev, selectedPieceId: ownPieceHere.id }));
+      if (selectedPiece?.id === ownPieceHere.id) {
+        setCharCustomizer({ mode: 'edit', piece: ownPieceHere });
+      } else {
+        setGame((prev) => ({ ...prev, selectedPieceId: ownPieceHere.id }));
+      }
     }
   };
 
@@ -3047,7 +3247,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowOnlineModal(true)}
-              title="Host, join, or switch 2-4 player online games"
+              title="Host, join, or switch 2-8 player online games"
               className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-black uppercase tracking-wide transition-all active:scale-[0.96] ${
                 onlineYourTurnCount > 0
                   ? 'border-[#22c55e] bg-emerald-950/90 text-emerald-200 shadow-[0_0_12px_rgba(34,197,94,0.45)]'
@@ -3186,6 +3386,10 @@ export default function App() {
                     onChange={(e) => setAiCount(parseInt(e.target.value, 10))}
                     className="rounded-[8px] border border-[#2f3447] bg-[#1f2330] px-2.5 py-1.5 text-[12.5px] font-semibold text-[#f3f5fa] focus:border-[#f5b942] focus:outline-none"
                   >
+                    <option value={7}>7 AIs (8P)</option>
+                    <option value={6}>6 AIs (7P)</option>
+                    <option value={5}>5 AIs (6P)</option>
+                    <option value={4}>4 AIs (5P)</option>
                     <option value={3}>3 AIs (4P)</option>
                     <option value={2}>2 AIs (3P)</option>
                     <option value={1}>1 AI (2P)</option>
@@ -3270,53 +3474,95 @@ export default function App() {
                   </span>
                 </div>
 
-                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[#98a0b8]">
-                  <span>Crew ({crew.length}):</span>
-                  <span className="inline-flex flex-wrap items-center gap-1">
-                    {crew.map((pc) => {
-                      const artTheme = p.crewTheme ?? pc.side;
-                      const art = getPieceArtwork(artTheme, pc.role);
-                      const label = getPieceDisplayName(pc, ROLE_META[pc.role].label);
-                      if (art) {
-                        return (
-                          <img
-                            key={pc.id}
-                            src={art}
-                            alt={label}
-                            title={`${CREW_THEME_META[artTheme].shortLabel} · ${label}`}
-                            className="h-8 w-auto object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.85)]"
-                          />
-                        );
-                      }
-                      return (
+                <div className="mt-1.5 space-y-1 text-[11px] text-[#98a0b8]">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="font-bold text-[#cbd5e1]">Crew ({crew.length})</span>
+                    <div className="flex items-center gap-1.5">
+                      {p.hasCar && (
                         <span
-                          key={pc.id}
-                          title={`${pc.side} ${label}`}
-                          className="text-[13px] leading-none"
+                          title={
+                            p.carCustom?.carName?.trim() ||
+                            PIMP_MOBILE_STYLES[p.crewTheme ?? p.homeSide]?.modelName ||
+                            'Pimp Mobile'
+                          }
+                          className="inline-flex items-center"
                         >
-                          {ROLE_META[pc.role].icon}
+                          <PimpMobileCar
+                            theme={p.crewTheme ?? p.homeSide}
+                            custom={p.carCustom}
+                            className="h-4.5 w-auto"
+                          />
                         </span>
-                      );
-                    })}
-                  </span>
-                  {p.hasCar && (
-                    <span
-                      title={
-                        p.carCustom?.carName?.trim() ||
-                        PIMP_MOBILE_STYLES[p.crewTheme ?? p.homeSide]?.modelName ||
-                        'Pimp Mobile'
-                      }
-                      className="inline-flex items-center"
-                    >
-                      <PimpMobileCar
-                        theme={p.crewTheme ?? p.homeSide}
-                        custom={p.carCustom}
-                        className="h-5 w-auto"
-                      />
-                    </span>
-                  )}
-                  {p.skipNextTurn && (
-                    <span className="font-bold text-[#ff8a80]">Skip Next</span>
+                      )}
+                      {p.skipNextTurn && (
+                        <span className="rounded bg-[#e74c3c]/20 px-1 py-0.5 text-[9.5px] font-bold text-[#ff8a80]">
+                          Skip Next
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {crew.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {SIDES.map((side) => {
+                        const sideCrew = crew.filter((pc) => pc.side === side);
+                        if (sideCrew.length === 0) return null;
+                        const acc = SIDE_ACCENT[side];
+                        return (
+                          <div
+                            key={side}
+                            className={`rounded-[7px] border px-1.5 py-1 ${acc.ring} ${acc.tint}`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => scrollToQuadrant(side)}
+                              title={`Jump to ${side} Side`}
+                              className={`mb-0.5 flex w-full items-center justify-between gap-1.5 font-mono text-[9px] font-black uppercase leading-none tracking-wide ${acc.text} hover:brightness-125`}
+                            >
+                              <span>{side}</span>
+                              <span className="opacity-85">({sideCrew.length})</span>
+                            </button>
+                            <div className="flex flex-wrap items-end gap-1">
+                              {sideCrew.map((pc) => {
+                                const artTheme = p.crewTheme ?? pc.side;
+                                const art = getPieceArtwork(artTheme, pc.role);
+                                const label = getPieceDisplayName(pc, ROLE_META[pc.role].label);
+                                const isMine = humanPlayer?.id === p.id;
+                                return (
+                                  <button
+                                    key={pc.id}
+                                    type="button"
+                                    onClick={() => {
+                                      if (isMine) {
+                                        setGame((prev) => ({ ...prev, selectedPieceId: pc.id }));
+                                      }
+                                      scrollToQuadrant(pc.side);
+                                    }}
+                                    title={`${CREW_THEME_META[artTheme].shortLabel} · ${label} · ${pc.side} ${pc.coord}`}
+                                    className="flex flex-col items-center rounded px-0.5 transition-transform hover:scale-105 active:scale-95"
+                                  >
+                                    {art ? (
+                                      <img
+                                        src={art}
+                                        alt={`${label} (${pc.side} ${pc.coord})`}
+                                        className="h-7 w-auto object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.85)]"
+                                      />
+                                    ) : (
+                                      <span className="text-[13px] leading-none">
+                                        {ROLE_META[pc.role].icon}
+                                      </span>
+                                    )}
+                                    <span className="mt-0.5 font-mono text-[8px] font-bold leading-none text-[#e2e8f0]/90">
+                                      {pc.coord}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
 
@@ -4779,8 +5025,28 @@ export default function App() {
             clearInviteRoomFromUrl();
           }}
           onStartDraft={(room) => {
+            let draftRoom = room;
+            const humanSeats = room.seats.filter((s) => !s.isCpu);
+            const targetTotal = room.fillWithAi
+              ? Math.max(humanSeats.length, Math.min(8, room.maxPlayers))
+              : humanSeats.length;
+            if (room.fillWithAi && room.seats.length < targetTotal) {
+              const aiNeeded = targetTotal - room.seats.length;
+              const aiNames = pickInitialAiNames(aiNeeded);
+              const nextSeats = [...room.seats];
+              for (let i = 0; i < aiNeeded; i++) {
+                nextSeats.push({
+                  seatIndex: nextSeats.length,
+                  uid: room.hostUid,
+                  displayName: aiNames[i] ?? `AI ${i + 1}`,
+                  isCpu: true,
+                  ready: true,
+                });
+              }
+              draftRoom = { ...room, seats: nextSeats };
+            }
             setShowOnlineModal(false);
-            setOnlineDraftRoom(room);
+            setOnlineDraftRoom(draftRoom);
           }}
           onClose={() => setShowOnlineModal(false)}
           onToast={triggerToast}
@@ -4816,96 +5082,139 @@ export default function App() {
           {myPieces.length === 0 ? (
             <div className="my-3 text-[13px] text-[#98a0b8]">No active pieces remaining.</div>
           ) : (
-            <div className="my-3 max-h-[60vh] space-y-2 overflow-y-auto pr-0.5">
-              {myPieces.map((pc) => {
-                const meta = ROLE_META[pc.role];
-                const isSel = selectedPiece?.id === pc.id;
-                const jobsHere = (humanPlayer?.sideJobs[pc.side] ?? []).filter(
-                  (j) => j.pieceId === pc.id,
-                ).length;
-                const artTheme = humanPlayer?.crewTheme ?? pc.side;
-                const art = getPieceArtwork(artTheme, pc.role);
-                const displayName = getPieceDisplayName(pc, meta.label);
+            <div className="my-3 max-h-[60vh] space-y-3 overflow-y-auto pr-0.5">
+              {SIDES.map((side) => {
+                const sidePieces = myPieces.filter((pc) => pc.side === side);
+                if (sidePieces.length === 0) return null;
+                const acc = SIDE_ACCENT[side];
                 return (
                   <div
-                    key={pc.id}
-                    className={`flex w-full flex-wrap items-center justify-between gap-2 rounded-[10px] border px-2.5 py-2 text-left text-[12px] transition-colors ${
-                      isSel
-                        ? 'border-[#f5b942] bg-[#2a2417]'
-                        : 'border-[#2f3447] bg-[#1f2330] hover:border-[#4b5370]'
-                    }`}
+                    key={side}
+                    className={`rounded-[12px] border p-2 ${acc.ring} ${acc.tint}`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setGame((prev) => ({ ...prev, selectedPieceId: pc.id }));
-                        setShowActivePiecesModal(false);
-                        scrollToQuadrant(pc.side);
-                      }}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left font-extrabold text-white focus:outline-none"
-                    >
-                      {art ? (
-                        <img
-                          src={art}
-                          alt={displayName}
-                          className="h-11 w-auto shrink-0 object-contain drop-shadow-[0_3px_5px_rgba(0,0,0,0.85)]"
-                        />
-                      ) : (
-                        <span aria-hidden="true" className="text-[16px] leading-none">
-                          {meta.icon}
+                    <div className="mb-2 flex items-center justify-between gap-2 px-1">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`font-display text-xs font-black uppercase tracking-wide ${acc.text}`}
+                        >
+                          {side} Side
                         </span>
-                      )}
-                      <span className="truncate">{displayName}</span>
-                      {pc.customName?.trim() && (
-                        <span className="rounded bg-black/35 px-1.5 py-0.5 text-[10px] font-bold text-[#fde047]">
-                          {meta.short}
+                        <span className="rounded bg-black/35 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#e2e8f0]">
+                          {sidePieces.length} {sidePieces.length === 1 ? 'piece' : 'pieces'}
                         </span>
-                      )}
-                      <span className="text-[#98a0b8]">·</span>
-                      <span className="font-mono text-[#d3d9eb]">
-                        {pc.side} {pc.coord}
-                      </span>
-                    </button>
-                    <span className="flex flex-wrap items-center gap-1.5">
-                      {(() => {
-                        const isGunUser = canRoleUseGun(pc.role);
-                        const myArmory = getSquadArmory(game, humanPlayer);
-                        if (!isGunUser || !myArmory.hasAnyWeapon) return null;
-                        return (
-                          <span
-                            className={`rounded-[5px] border px-1.5 py-0.5 font-mono text-[10px] font-black ${
-                              myArmory.hasAk47
-                                ? 'border-[#fb923c]/60 bg-[#3a1d10] text-[#fdba74]'
-                                : 'border-[#f5b942]/50 bg-[#2a2211] text-[#fde047]'
-                            }`}
-                          >
-                            {myArmory.hasAk47 ? '🔥 AK-47 (3x)' : '🔫 Squad Gun'}
-                            {myArmory.bullets > 0
-                              ? ` · ${myArmory.bullets} Bullet${myArmory.bullets === 1 ? '' : 's'}`
-                              : ''}
-                          </span>
-                        );
-                      })()}
-                      <span className="rounded-[5px] bg-[#2f354b] px-2 py-0.5 font-mono text-[10.5px] font-bold tabular-nums text-[#f3f5fa]">
-                        Shots: {pc.shots}/{GAME_CONFIG.MAX_SHOTS}
-                      </span>
-                      {jobsHere > 0 && (
-                        <span className="rounded-[5px] border border-[#f5b942]/45 bg-[#f5b942]/15 px-2 py-0.5 font-mono text-[10.5px] font-bold tabular-nums text-[#f5b942]">
-                          {pc.side} Jobs: {jobsHere}
-                        </span>
-                      )}
+                      </div>
                       <button
                         type="button"
                         onClick={() => {
                           setShowActivePiecesModal(false);
-                          setCharCustomizer({ mode: 'edit', piece: pc });
+                          scrollToQuadrant(side);
                         }}
-                        title="Rename this character"
-                        className="rounded-[7px] border border-[#f5b942]/65 bg-[#2a2212] px-2.5 py-1 text-[10.5px] font-black text-[#fde047] hover:bg-[#3a2f18] active:scale-95"
+                        className={`rounded-[6px] border border-white/15 bg-black/35 px-2 py-0.5 text-[10px] font-extrabold ${acc.text} hover:bg-black/55`}
                       >
-                        ✏️ Name
+                        Jump →
                       </button>
-                    </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {sidePieces.map((pc) => {
+                        const meta = ROLE_META[pc.role];
+                        const isSel = selectedPiece?.id === pc.id;
+                        const jobsHere = (humanPlayer?.sideJobs[pc.side] ?? []).filter(
+                          (j) => j.pieceId === pc.id,
+                        ).length;
+                        const artTheme = humanPlayer?.crewTheme ?? pc.side;
+                        const art = getPieceArtwork(artTheme, pc.role);
+                        const displayName = getPieceDisplayName(pc, meta.label);
+                        return (
+                          <div
+                            key={pc.id}
+                            className={`flex w-full flex-col items-stretch gap-2 rounded-[10px] border px-2.5 py-2 text-left text-[12px] transition-colors ${
+                              isSel
+                                ? 'border-[#f5b942] bg-[#2a2417]'
+                                : 'border-[#2f3447] bg-[#1f2330] hover:border-[#4b5370]'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setGame((prev) => ({ ...prev, selectedPieceId: pc.id }));
+                                setShowActivePiecesModal(false);
+                                scrollToQuadrant(pc.side);
+                              }}
+                              className="flex w-full min-w-0 items-center gap-2.5 text-left font-extrabold text-white focus:outline-none"
+                            >
+                              {art ? (
+                                <img
+                                  src={art}
+                                  alt={displayName}
+                                  className="h-11 w-auto shrink-0 object-contain drop-shadow-[0_3px_5px_rgba(0,0,0,0.85)]"
+                                />
+                              ) : (
+                                <span aria-hidden="true" className="text-[16px] leading-none">
+                                  {meta.icon}
+                                </span>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="break-words text-[13px] font-black leading-tight text-white">
+                                    {displayName}
+                                  </span>
+                                  {pc.customName?.trim() && (
+                                    <span className="rounded bg-black/35 px-1.5 py-0.5 text-[10px] font-bold text-[#fde047]">
+                                      {meta.short}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className={`mt-0.5 font-mono text-[10.5px] font-bold ${acc.text}`}>
+                                  {pc.side} {pc.coord}
+                                </div>
+                              </div>
+                            </button>
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-white/10 pt-1.5">
+                              <span className="flex flex-wrap items-center gap-1.5">
+                                {(() => {
+                                  const isGunUser = canRoleUseGun(pc.role);
+                                  const myArmory = getSquadArmory(game, humanPlayer);
+                                  if (!isGunUser || !myArmory.hasAnyWeapon) return null;
+                                  return (
+                                    <span
+                                      className={`rounded-[5px] border px-1.5 py-0.5 font-mono text-[10px] font-black ${
+                                        myArmory.hasAk47
+                                          ? 'border-[#fb923c]/60 bg-[#3a1d10] text-[#fdba74]'
+                                          : 'border-[#f5b942]/50 bg-[#2a2211] text-[#fde047]'
+                                      }`}
+                                    >
+                                      {myArmory.hasAk47 ? '🔥 AK-47 (3x)' : '🔫 Squad Gun'}
+                                      {myArmory.bullets > 0
+                                        ? ` · ${myArmory.bullets} Bullet${myArmory.bullets === 1 ? '' : 's'}`
+                                        : ''}
+                                    </span>
+                                  );
+                                })()}
+                                <span className="rounded-[5px] bg-[#2f354b] px-2 py-0.5 font-mono text-[10.5px] font-bold tabular-nums text-[#f3f5fa]">
+                                  Shots: {pc.shots}/{GAME_CONFIG.MAX_SHOTS}
+                                </span>
+                                {jobsHere > 0 && (
+                                  <span className="rounded-[5px] border border-[#f5b942]/45 bg-[#f5b942]/15 px-2 py-0.5 font-mono text-[10.5px] font-bold tabular-nums text-[#f5b942]">
+                                    {pc.side} Jobs: {jobsHere}
+                                  </span>
+                                )}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowActivePiecesModal(false);
+                                  setCharCustomizer({ mode: 'edit', piece: pc });
+                                }}
+                                title="Rename this character"
+                                className="rounded-[7px] border border-[#f5b942]/65 bg-[#2a2212] px-2.5 py-1 text-[10.5px] font-black text-[#fde047] hover:bg-[#3a2f18] active:scale-95"
+                              >
+                                ✏️ Edit
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 );
               })}
@@ -4960,8 +5269,33 @@ export default function App() {
                           </span>
                         )}
                       </div>
-                      <div className="text-[10px] text-[#98a0b8]">
-                        Side: {pl.homeSide} · Crew: {playerPieces(game, pl.id).length} pieces
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-[#98a0b8]">
+                        {(() => {
+                          const plPieces = playerPieces(game, pl.id);
+                          const bySide = SIDES.map((s) => ({
+                            side: s,
+                            count: plPieces.filter((pc) => pc.side === s).length,
+                          })).filter((g) => g.count > 0);
+                          if (bySide.length === 0) {
+                            return <span>No active crew</span>;
+                          }
+                          return (
+                            <>
+                              <span>Crew ({plPieces.length}):</span>
+                              {bySide.map(({ side, count }) => {
+                                const acc = SIDE_ACCENT[side];
+                                return (
+                                  <span
+                                    key={side}
+                                    className={`rounded border px-1 py-0.5 font-mono text-[9.5px] font-bold leading-none ${acc.ring} ${acc.tint} ${acc.text}`}
+                                  >
+                                    {side} {count}
+                                  </span>
+                                );
+                              })}
+                            </>
+                          );
+                        })()}
                       </div>
                     </div>
                   </div>

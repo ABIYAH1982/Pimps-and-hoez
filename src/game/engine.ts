@@ -31,9 +31,10 @@ import {
 } from './customization';
 import type { CarCustomization, PieceCustomization } from './customization';
 import { pickAiNameForCrew } from './names';
-import { CREW_THEME_META } from './pieceArt';
+import { CREW_THEMES, CREW_THEME_META } from './pieceArt';
 import type {
   Coord,
+  CrewTheme,
   DraftSlot,
   GameState,
   LogEntry,
@@ -459,11 +460,12 @@ export function applyTurfTakeoverTransfer(
 
 export function checkWinner(state: GameState): boolean {
   const alreadyOver = state.phase === 'GAME_OVER';
-  const human = state.players.find((p) => !p.isCpu);
+  const humans = state.players.filter((p) => !p.isCpu);
+  const livingHumans = humans.filter((p) => !p.eliminated);
   const alive = state.players.filter((p) => !p.eliminated);
 
-  // If the human player is eliminated (broke/debt limit OR shot off the board), end the game right away!
-  if (human && human.eliminated) {
+  // If all human players are eliminated (broke/debt limit OR shot off the board), end the game right away!
+  if (humans.length > 0 && livingHumans.length === 0) {
     state.phase = 'GAME_OVER';
     if (alive.length > 0) {
       const richest = [...alive].sort((a, b) => b.cash - a.cash)[0];
@@ -477,7 +479,7 @@ export function checkWinner(state: GameState): boolean {
     return true;
   }
 
-  if (alive.length === 1) {
+  if (state.players.length > 1 && alive.length === 1) {
     state.phase = 'GAME_OVER';
     state.winnerId = alive[0].id;
     if (!alreadyOver) {
@@ -683,13 +685,59 @@ export function createInitialGameFromDraft(
 }
 
 export function createInitialGame(chosenSide: Side, aiCount: number): GameState {
-  const clampedAi = Math.max(1, Math.min(3, aiCount));
-  const remainingSides = SIDES.filter((s) => s !== chosenSide);
-  for (let i = remainingSides.length - 1; i > 0; i--) {
+  const clampedAi = Math.max(1, Math.min(7, aiCount));
+  const shuffledSides = [...SIDES.filter((s) => s !== chosenSide)];
+  for (let i = shuffledSides.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [remainingSides[i], remainingSides[j]] = [remainingSides[j], remainingSides[i]];
+    [shuffledSides[i], shuffledSides[j]] = [shuffledSides[j], shuffledSides[i]];
   }
+  const sideCounts: Record<Side, number> = { North: 0, East: 0, South: 0, West: 0 };
+  sideCounts[chosenSide] = 1;
+  const usedCrews = new Set<CrewTheme>([chosenSide]);
   const usedNames = new Set<string>();
+  const usedCoordsBySide: Record<Side, Coord[]> = {
+    North: [],
+    East: [],
+    South: [],
+    West: [],
+  };
+  usedCoordsBySide[chosenSide].push(START_SQUARE[chosenSide].Pimp);
+
+  const aiSlots: DraftSlot[] = [];
+  for (let idx = 0; idx < clampedAi; idx++) {
+    const side =
+      shuffledSides.find((s) => sideCounts[s] === 0) ??
+      shuffledSides.find((s) => sideCounts[s] < 2) ??
+      SIDES.find((s) => sideCounts[s] < 2) ??
+      chosenSide;
+    sideCounts[side]++;
+
+    const crewTheme =
+      (usedCrews.has(side)
+        ? CREW_THEMES.find((t) => !usedCrews.has(t))
+        : side) ?? CREW_THEMES[idx % CREW_THEMES.length];
+    usedCrews.add(crewTheme);
+
+    const std = START_SQUARE[side].Pimp;
+    const occupied = usedCoordsBySide[side];
+    const startCoord =
+      occupied.filter((c) => c === std).length < 2
+        ? std
+        : (COORDS.find((c) => occupied.filter((x) => x === c).length < 2) ?? std);
+    usedCoordsBySide[side].push(startCoord);
+
+    const displayName = pickAiNameForCrew(crewTheme, undefined, usedNames);
+    usedNames.add(displayName);
+    aiSlots.push({
+      isCpu: true,
+      displayName,
+      roll: Math.max(1, 5 - (idx % 5)),
+      crewTheme,
+      side,
+      startCoord,
+    });
+  }
+
   const slots: DraftSlot[] = [
     {
       isCpu: false,
@@ -699,18 +747,7 @@ export function createInitialGame(chosenSide: Side, aiCount: number): GameState 
       side: chosenSide,
       startCoord: START_SQUARE[chosenSide].Pimp,
     },
-    ...remainingSides.slice(0, clampedAi).map((s, idx) => {
-      const displayName = pickAiNameForCrew(s, undefined, usedNames);
-      usedNames.add(displayName);
-      return {
-        isCpu: true,
-        displayName,
-        roll: Math.max(1, 5 - idx),
-        crewTheme: s,
-        side: s,
-        startCoord: START_SQUARE[s].Pimp,
-      };
-    }),
+    ...aiSlots,
   ];
   return createInitialGameFromDraft(slots);
 }

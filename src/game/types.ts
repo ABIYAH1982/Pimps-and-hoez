@@ -91,6 +91,8 @@ export interface DraftSlot {
   crewTheme: CrewTheme;
   side: Side;
   startCoord: Coord;
+  uid?: string;
+  seatIndex?: number;
 }
 
 export interface Trail {

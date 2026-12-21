@@ -37,7 +37,7 @@ export function getCityTurfDominance(
     const countsByOwner = new Map<number, number>();
 
     for (const p of alivePieces) {
-      const owner = players[p.ownerId];
+      const owner = players.find((pl) => pl.id === p.ownerId);
       if (owner && !owner.eliminated) {
         countsByOwner.set(owner.id, (countsByOwner.get(owner.id) ?? 0) + 1);
       }
@@ -45,7 +45,7 @@ export function getCityTurfDominance(
 
     const breakdown: Array<{ player: Player; count: number }> = [];
     countsByOwner.forEach((count, ownerId) => {
-      const pl = players[ownerId];
+      const pl = players.find((x) => x.id === ownerId);
       if (pl) breakdown.push({ player: pl, count });
     });
     breakdown.sort((a, b) => b.count - a.count);
@@ -88,7 +88,7 @@ export function checkTurfTollEvent(
   pieces: Piece[],
   players: Player[],
 ): { turfOwner: Player; tollAmount: number; crewCount: number } | null {
-  const visitor = players[movingPlayerId];
+  const visitor = players.find((pl) => pl.id === movingPlayerId);
   if (!visitor || visitor.eliminated) return null;
 
   const cityTurf = getCityTurfDominance(pieces, players);

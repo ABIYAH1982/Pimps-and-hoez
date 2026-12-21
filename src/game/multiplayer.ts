@@ -203,8 +203,8 @@ export async function createOnlineRoom(params: {
   hostDisplayName?: string;
 }): Promise<OnlineGameRoom> {
   const { user, roomName, maxPlayers, fillWithAi, hostDisplayName } = params;
-  const clampedMax = Math.max(2, Math.min(4, Math.round(maxPlayers)));
-  const effectiveMax = fillWithAi ? Math.max(3, clampedMax) : clampedMax;
+  const clampedMax = Math.max(1, Math.min(8, Math.round(maxPlayers)));
+  const effectiveMax = clampedMax;
   const cleanRoomName = roomName.trim().slice(0, 55) || `${getSafeUserDisplayName(user)}'s Game`;
   const hostName = getSafeUserDisplayName(user, hostDisplayName).slice(0, 55);
 
@@ -222,9 +222,6 @@ export async function createOnlineRoom(params: {
       displayName: hostName,
       isCpu: false,
       ready: true,
-      crewTheme: 'East',
-      side: 'East',
-      startCoord: START_SQUARE.East.Pimp,
     },
   ];
 
@@ -328,17 +325,12 @@ export async function joinOnlineRoom(
         throw new Error(`"${room.name}" is already full (${room.maxPlayers}/${room.maxPlayers} players).`);
       }
 
-      const nextCrew = pickNextFreeCrew(room.seats);
-      const nextSide = pickNextOpenSide(room.seats);
       const nextSeat: OnlineGameSeat = {
         seatIndex: room.seats.length,
         uid: user.uid,
         displayName: joinerName,
         isCpu: false,
         ready: true,
-        crewTheme: nextCrew,
-        side: nextSide,
-        startCoord: START_SQUARE[nextSide].Pimp,
       };
       const updatedSeats = [...room.seats, nextSeat];
       const updatedUids = [...room.participantUids, user.uid];
@@ -486,7 +478,7 @@ export async function hostUpdateLobbyConfig(
   try {
     const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
     if (typeof patch.maxPlayers === 'number') {
-      clean.maxPlayers = Math.max(2, Math.min(4, Math.round(patch.maxPlayers)));
+      clean.maxPlayers = Math.max(1, Math.min(8, Math.round(patch.maxPlayers)));
     }
     if (typeof patch.fillWithAi === 'boolean') {
       clean.fillWithAi = patch.fillWithAi;
@@ -510,11 +502,11 @@ export async function hostStartOnlineMatch(
   }
   const humanSeats = room.seats.filter((s) => !s.isCpu);
   const totalSlots = room.fillWithAi
-    ? Math.max(3, Math.min(4, Math.max(room.maxPlayers, humanSeats.length + 2)))
+    ? Math.max(humanSeats.length, Math.min(8, room.maxPlayers))
     : humanSeats.length;
 
-  if (totalSlots < 2) {
-    throw new Error('Wait for at least 1 more player to join, or turn on "Fill empty seats with AI".');
+  if (totalSlots < 1) {
+    throw new Error('At least 1 player is required to start.');
   }
 
   // Assign random dice rolls (unique tie-broken) to order turns fairly
@@ -780,11 +772,33 @@ export async function hostStartOnlineMatchWithDraft(
   if (room.hostUid !== hostUser.uid) {
     throw new Error('Only the host can start the match.');
   }
+  const finalSeats: OnlineGameSeat[] = slots.map((slot, idx) => {
+    const matched =
+      room.seats.find(
+        (s) =>
+          (slot.seatIndex !== undefined && s.seatIndex === slot.seatIndex) &&
+          (slot.uid !== undefined ? s.uid === slot.uid : true),
+      ) ??
+      room.seats.find((s) => !slot.isCpu && slot.uid !== undefined && s.uid === slot.uid);
+    return {
+      seatIndex: idx,
+      uid: slot.isCpu ? room.hostUid : (matched?.uid ?? slot.uid ?? room.hostUid),
+      displayName: slot.displayName,
+      isCpu: slot.isCpu,
+      ready: true,
+      crewTheme: slot.crewTheme,
+      side: slot.side,
+      startCoord: slot.startCoord,
+      roll: slot.roll,
+      playerId: idx,
+    };
+  });
+
   const newGame = createInitialGameFromDraft(slots);
   const deckEdition = getMysteryDeckEdition(newGame.mysteryDeckId);
   const sanitizedGame = sanitizeGameForFirestore(newGame);
   const firstPlayer = newGame.players[newGame.turnIndex] ?? newGame.players[0];
-  const firstSeat = room.seats.find((s) => s.playerId === firstPlayer.id) ?? room.seats[0];
+  const firstSeat = finalSeats.find((s) => s.playerId === firstPlayer.id) ?? finalSeats[0];
   const firstTurnUid = firstSeat?.isCpu ? room.hostUid : (firstSeat?.uid ?? room.hostUid);
   const nextSeq = room.stateSeq + 1;
   const ev: OnlineGameEvent = {
@@ -802,6 +816,7 @@ export async function hostStartOnlineMatchWithDraft(
   try {
     await updateDoc(doc(db, 'games', room.roomId), {
       status: 'active',
+      seats: stripUndefinedDeep(finalSeats),
       turnUid: firstTurnUid,
       turnPlayerId: newGame.turnIndex,
       round: newGame.round,
@@ -814,6 +829,7 @@ export async function hostStartOnlineMatchWithDraft(
     return {
       ...room,
       status: 'active',
+      seats: finalSeats,
       turnUid: firstTurnUid,
       turnPlayerId: newGame.turnIndex,
       round: newGame.round,

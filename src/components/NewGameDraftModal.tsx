@@ -37,6 +37,8 @@ interface RollerEntry {
   crewTheme: CrewTheme | null;
   side: Side | null;
   startCoord: Coord | null;
+  uid?: string;
+  seatIndex?: number;
 }
 
 type ModalStage = 'ROLL' | 'DRAFT' | 'READY';
@@ -45,7 +47,7 @@ type HumanSubStep = 'pick_pimp' | 'pick_side' | 'place_piece';
 const PIMP_DISPLAY_ORDER: CrewTheme[] = CREW_THEMES;
 
 function buildInitialRollers(aiCount: number): RollerEntry[] {
-  const clamped = Math.max(1, Math.min(3, aiCount));
+  const clamped = Math.max(1, Math.min(7, aiCount));
   const aiNames = pickInitialAiNames(clamped);
   const list: RollerEntry[] = [
     {
@@ -169,6 +171,8 @@ export function NewGameDraftModal({
         crewTheme: null,
         side: null,
         startCoord: null,
+        uid: seat.uid,
+        seatIndex: seat.seatIndex,
       }));
     }
     return buildInitialRollers(initialAiCount);
@@ -415,7 +419,7 @@ export function NewGameDraftModal({
     if (takenPimps.has(theme)) return;
     sfx.draw();
     const suggestions = generateTenCharacterNames('Pimp', theme);
-    const existingHumanName = entries.find((e) => !e.isCpu)?.displayName;
+    const existingHumanName = currentDrafter?.displayName;
     setNamingPimpTheme(theme);
     setPimpNameSuggestions(suggestions);
     setPimpNameInput(existingHumanName && existingHumanName !== 'You' ? existingHumanName : '');
@@ -432,10 +436,11 @@ export function NewGameDraftModal({
   const handleConfirmPimpName = (chosenName?: string) => {
     if (!namingPimpTheme) return;
     const raw = (chosenName !== undefined ? chosenName : pimpNameInput).trim();
-    const finalName = raw || 'You';
+    const finalName = raw || currentDrafter?.displayName || 'You';
     sfx.upgrade();
+    const targetKey = currentDrafter?.key;
     setEntries((prev) =>
-      prev.map((e) => (!e.isCpu ? { ...e, displayName: finalName } : e)),
+      prev.map((e) => (e.key === targetKey ? { ...e, displayName: finalName } : e)),
     );
     setPendingPimp(namingPimpTheme);
     setNamingPimpTheme(null);
@@ -489,6 +494,8 @@ export function NewGameDraftModal({
       crewTheme: e.crewTheme ?? 'East',
       side: e.side ?? 'East',
       startCoord: e.startCoord ?? START_SQUARE[e.side ?? 'East'].Pimp,
+      ...(e.uid !== undefined ? { uid: e.uid } : {}),
+      ...(e.seatIndex !== undefined ? { seatIndex: e.seatIndex } : {}),
     }));
     sfx.gain();
     onComplete(slots);
@@ -586,17 +593,17 @@ export function NewGameDraftModal({
           {/* ==================== STAGE 1: ROLL DICE ==================== */}
           {stage === 'ROLL' && (
             <div className="space-y-3">
-              {!hasRolled && (
+              {!hasRolled && !(onlineSeats && onlineSeats.length > 0) && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#2f3447] bg-[#10131c] px-3 py-2">
-                  <span className="text-xs font-bold text-[#d3d9eb]">Players in Game:</span>
-                  <div className="flex gap-1.5">
-                    {[1, 2, 3].map((n) => (
+                  <span className="text-xs font-bold text-[#d3d9eb]">Players in Game (Up to 8):</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[1, 2, 3, 4, 5, 6, 7].map((n) => (
                       <button
                         key={n}
                         type="button"
                         disabled={isRolling}
                         onClick={() => handleChangeAiCount(n)}
-                        className={`min-h-[40px] rounded-[7px] border px-3 py-1 text-[11px] font-extrabold transition-colors ${
+                        className={`min-h-[38px] rounded-[7px] border px-2.5 py-1 text-[11px] font-extrabold transition-colors ${
                           aiCount === n
                             ? 'border-[#f5b942] bg-[#f5b942]/20 text-[#fde047]'
                             : 'border-[#2f3447] bg-[#1b2030] text-[#98a0b8] hover:text-white'
